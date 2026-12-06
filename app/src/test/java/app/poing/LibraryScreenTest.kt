@@ -294,7 +294,19 @@ class LibraryScreenTest {
         composeRule.onNodeWithTag("rename-field").performTextClearance()
         composeRule.onNodeWithTag("rename-field").performTextInput("My Tetris")
         composeRule.onNodeWithText("Save").performClick()
-        composeRule.waitForText("My Tetris")
+        // The save runs on a coroutine (rename on IO, then
+        // refresh) and only then closes the dialog — so wait
+        // for the dialog to close before asserting on the row:
+        // waitForText("My Tetris") alone would match the
+        // dialog's still-open text field and race the save.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            try {
+                composeRule.onNodeWithTag("rename-field").assertDoesNotExist()
+                true
+            } catch (_: AssertionError) {
+                false
+            }
+        }
         composeRule.onNodeWithText("My Tetris").assertIsDisplayed()
         composeRule.onNodeWithText("TETRIS").assertDoesNotExist()
     }
