@@ -694,12 +694,13 @@ static void bridge_video(const void *data, unsigned width, unsigned height,
 }
 
 // ---------------------------------------------------------------------------
-// Audio DSP (alpha.35)
+// Audio DSP (alpha.35 GBA, alpha.37 GB/GBC)
 //
 // The bridge is the only filter in the audio path: the core's
 // one-pole low-pass stays disabled (kCoreOptionDefaults), and the
 // DSP below is exactly one chain — resampler for every system,
-// tone shaping for GBA only.
+// per-system tone shaping (GBA 10 kHz + de-mud + limiter,
+// GB/GBC 9 kHz lowpass only).
 //
 // 1. Resampler — windowed-sinc polyphase FIR, cut at 24 kHz.
 //    The core delivers 65536 Hz (GBA) or 131072 Hz (GB/GBC); the
@@ -725,15 +726,22 @@ static void bridge_video(const void *data, unsigned width, unsigned height,
 //    position advances by M/L input frames per output, tracked
 //    as (base, phase) with base an input index and phase in
 //    [0, L) — no float drift over a session.
-// 2. GBA tone chain (GBA only) — RBJ 2nd-order Butterworth
-//    lowpass, fc 10 kHz, Q 1/sqrt(2), at 48 kHz; RBJ peaking
-//    cut -2 dB at 300 Hz, Q 0.7 (de-mud); tanh soft limiter at
-//    -1 dBFS (T = 10^(-1/20)), y = T * tanh(x / T). GB/GBC get
-//    the resampler only — their tone does not change.
-//    The 10 kHz cutoff is Atomic's approved value; the host
-//    proof (bridge/tests/video_test.cpp, test_dsp_proof) shows
-//    no harshness at 10 kHz and falls back to 6.5 kHz if it
-//    ever does — the cutoff is the DSP_GBA_FC_HZ constant.
+// 2. Per-system tone chains — RBJ 2nd-order Butterworth
+//    lowpass at 48 kHz: GBA fc 10 kHz (Atomic's approved
+//    value, alpha.35) + RBJ peaking cut -2 dB at 300 Hz,
+//    Q 0.7 (de-mud) + tanh soft limiter at -1 dBFS
+//    (T = 10^(-1/20)), y = T * tanh(x / T); GB/GBC fc 9 kHz
+//    (held research, alpha.37) + the same tanh limiter — no
+//    de-mud (GB has no low-mid mud to clear). The limiter
+//    went in because the host proof (test_dsp_proof_gb)
+//    showed the chain hard-clips on full-scale square waves
+//    without it (600–24000 rail samples per signal); at
+//    game-realistic levels it never engages. The cutoff is
+//    chosen in dsp_reset from the GBA flag, so one biquad
+//    pair serves both chains and exactly one filter ever
+//    runs. The tone bypass below is a host-test instrument
+//    only (resampler-only measurements) — production always
+//    runs the tone chain.
 // 3. No setting, no toggle: the chain is always on, for every
 //    game. The only way to hear raw core audio is gone by
 //    design (Robert, 2026-12-05: best GBA audio by default).
@@ -754,6 +762,7 @@ static void bridge_video(const void *data, unsigned width, unsigned height,
 #define DSP_HIST_FRAMES 256
 #define DSP_KAISER_BETA 8.6
 #define DSP_GBA_FC_HZ 10000.0
+#define DSP_GB_FC_HZ 9000.0 // GB/GBC tone cutoff (alpha.37, held research)
 #define DSP_GBA_Q 0.7071067811865476 // 1/sqrt(2), Butterworth
 #define DSP_DEMUD_FC_HZ 300.0
 #define DSP_DEMUD_GAIN_DB -2.0
@@ -856,6 +865,12 @@ static int64_t g_dsp_in_idx = 0; // next input frame index
 static int64_t g_dsp_base = 0;   // integer input index of next output
 static int g_dsp_phase = 0;      // fractional phase, 0..L-1
 static bool g_dsp_gba = false;
+static bool g_dsp_tone = true; // host-test instrument: false
+                               // emits the resampled frame with
+                               // a clamp and no tone chain (the
+                               // resampler proof's resampler-only
+                               // measurement). Production never
+                               // sets it — tone is always on.
 static DspBiquad g_dsp_lp_l, g_dsp_lp_r, g_dsp_pk_l, g_dsp_pk_r;
 
 // Build the polyphase table for the given input rate. Returns
@@ -920,14 +935,18 @@ static void dsp_reset_stream(void) {
 
 // (Re)build the DSP for a game: input rate from av_info, GBA
 // flag from the frame geometry (240x160 is uniquely GBA; GB is
-// 160x144, SGB 256x224). Returns false when the rate is
-// unusable.
-static bool dsp_reset(double in_rate, bool gba) {
+// 160x144, SGB 256x224). The lowpass cutoff is per-system:
+// GBA 10 kHz, GB/GBC 9 kHz. tone selects the tone chain;
+// false is the host test's resampler-only instrument
+// (production always passes true). Returns false when the
+// rate is unusable.
+static bool dsp_reset(double in_rate, bool gba, bool tone = true) {
     if (!dsp_build_table(in_rate))
         return false;
-    dsp_biquad_lowpass(&g_dsp_lp_l, DSP_GBA_FC_HZ, DSP_GBA_Q,
+    double fc = gba ? DSP_GBA_FC_HZ : DSP_GB_FC_HZ;
+    dsp_biquad_lowpass(&g_dsp_lp_l, fc, DSP_GBA_Q,
                        (double)AUDIO_OUT_RATE);
-    dsp_biquad_lowpass(&g_dsp_lp_r, DSP_GBA_FC_HZ, DSP_GBA_Q,
+    dsp_biquad_lowpass(&g_dsp_lp_r, fc, DSP_GBA_Q,
                        (double)AUDIO_OUT_RATE);
     dsp_biquad_peaking(&g_dsp_pk_l, DSP_DEMUD_FC_HZ, DSP_DEMUD_Q,
                        DSP_DEMUD_GAIN_DB, (double)AUDIO_OUT_RATE);
@@ -935,6 +954,7 @@ static bool dsp_reset(double in_rate, bool gba) {
                        DSP_DEMUD_GAIN_DB, (double)AUDIO_OUT_RATE);
     dsp_reset_stream();
     g_dsp_gba = gba;
+    g_dsp_tone = tone;
     g_dsp_in_rate = in_rate;
     return true;
 }
@@ -948,6 +968,7 @@ static void dsp_free(void) {
     g_dsp_M = 0;
     g_dsp_in_rate = 0.0;
     g_dsp_gba = false;
+    g_dsp_tone = true;
 }
 
 // Write one resampled frame to the ring; drops the oldest
@@ -967,8 +988,7 @@ static void dsp_ring_write(int16_t out_l, int16_t out_r) {
 
 // GBA tone chain on one resampled frame (int16 units in,
 // int16 out): Butterworth lowpass -> de-mud peaking -> tanh
-// soft limiter. GB/GBC never call this — their tone is the
-// resampler alone, plus a clamp.
+// soft limiter. GB/GBC use dsp_tone_gb instead.
 static void dsp_tone_gba(double acc_l, double acc_r, int16_t *out_l,
                          int16_t *out_r) {
     double xl = acc_l / 32768.0;
@@ -994,10 +1014,45 @@ static void dsp_tone_gba(double acc_l, double acc_r, int16_t *out_l,
     *out_r = (int16_t)ir;
 }
 
+// GB/GBC tone chain on one resampled frame: the 9 kHz
+// Butterworth lowpass, then the same tanh soft limiter as
+// the GBA chain (T = DSP_LIMIT_T, -1 dBFS). The limiter
+// went in because the host proof (test_dsp_proof_gb) showed
+// this chain hard-clips on full-scale square waves without
+// it (600-24000 rail samples per signal — three per square
+// edge, the lowpass overshooting the resampler's Gibbs
+// overshoot); with it the ceiling is -1 dBFS and no sample
+// rails. At game-realistic levels it never engages (a
+// 0.5-amplitude square peaks at 0.57 with no rails either
+// way). No de-mud: GB has no low-mid mud to clear.
+static void dsp_tone_gb(double acc_l, double acc_r, int16_t *out_l,
+                        int16_t *out_r) {
+    double xl = acc_l / 32768.0;
+    double xr = acc_r / 32768.0;
+    xl = dsp_biquad_run(&g_dsp_lp_l, xl);
+    xr = dsp_biquad_run(&g_dsp_lp_r, xr);
+    const double T = DSP_LIMIT_T;
+    xl = T * tanh(xl / T);
+    xr = T * tanh(xr / T);
+    long il = lround(xl * 32768.0);
+    long ir = lround(xr * 32768.0);
+    if (il > 32767)
+        il = 32767;
+    if (il < -32768)
+        il = -32768;
+    if (ir > 32767)
+        ir = 32767;
+    if (ir < -32768)
+        ir = -32768;
+    *out_l = (int16_t)il;
+    *out_r = (int16_t)ir;
+}
+
 // Emit the output frame at (g_dsp_base, g_dsp_phase): the
 // polyphase FIR over the history ring, then the tone chain
-// (GBA) or a clamp (GB/GBC). Caller guarantees the kernel's
-// newest tap (base + 64) is in the history.
+// (GBA or GB/GBC) — or a clamp, on the tone bypass (host
+// test only). Caller guarantees the kernel's newest tap
+// (base + 64) is in the history.
 static void dsp_emit_one(void) {
     const float *w = g_dsp_table + (size_t)g_dsp_phase * DSP_TAPS;
     double acc_l = 0.0;
@@ -1012,11 +1067,19 @@ static void dsp_emit_one(void) {
         acc_l += c * (double)s[0];
         acc_r += c * (double)s[1];
     }
-    if (g_dsp_gba) {
+    if (g_dsp_tone && g_dsp_gba) {
         int16_t ol, orr;
         dsp_tone_gba(acc_l, acc_r, &ol, &orr);
         dsp_ring_write(ol, orr);
+    } else if (g_dsp_tone) {
+        int16_t ol, orr;
+        dsp_tone_gb(acc_l, acc_r, &ol, &orr);
+        dsp_ring_write(ol, orr);
     } else {
+        /* Tone bypass (host test only): the resampled frame
+         * with a clamp and no tone chain — the resampler
+         * proof's resampler-only measurement. Production
+         * never takes this branch. */
         long il = lround(acc_l);
         long ir = lround(acc_r);
         if (il > 32767)
@@ -1037,8 +1100,8 @@ static void dsp_emit_one(void) {
     }
 }
 
-// Band-limited resampler + GBA tone chain (alpha.35): core
-// rate -> 48 kHz, stereo. Appends resampled frames to the ring
+// Band-limited resampler + per-system tone chains (alpha.35
+// GBA, alpha.37 GB/GBC): core rate -> 48 kHz, stereo. Appends resampled frames to the ring
 // buffer. The ring mask is a power of two (AUDIO_RING_FRAMES
 // is 16384, so (x & 16383) is the wrap, no modulo per sample)
 // — performance fix 9, kept.
