@@ -243,15 +243,20 @@ fun LibraryScreen(
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val game = withContext(Dispatchers.IO) {
-                runCatching { importSingleFile(context, store, uri) }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                runCatching { importSingleFile(context, store, uri) }
+                    .getOrElse { SingleImportResult.Failed }
             }
-            if (game == null) {
-                message = "That file could not be imported — it is not a Game Boy ROM."
-            } else {
-                message = "Imported ${game.title}."
-                refresh()
+            message = when (result) {
+                is SingleImportResult.Added -> "Imported ${result.game.title}."
+                // Alpha.39 — the cap refusal says why, plainly,
+                // instead of the generic "not a ROM" line.
+                SingleImportResult.TooLarge ->
+                    "File too large — over the 64 MB import limit."
+                SingleImportResult.Failed ->
+                    "That file could not be imported — it is not a Game Boy ROM."
             }
+            if (result is SingleImportResult.Added) refresh()
         }
     }
 
@@ -266,7 +271,10 @@ fun LibraryScreen(
             }
             message = "Imported ${result.imported} game(s)" +
                 (if (result.skipped > 0) ", skipped ${result.skipped}" else "") +
-                (if (result.failed > 0) ", ${result.failed} failed" else "") + "."
+                (if (result.failed > 0) ", ${result.failed} failed" else "") +
+                // Alpha.39 — say how many failures were the cap,
+                // so an over-large file is not a mystery failure.
+                (if (result.tooLarge > 0) " (${result.tooLarge} too large — over the 64 MB import limit)" else "") + "."
             refresh()
         }
     }

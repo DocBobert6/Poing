@@ -1,20 +1,20 @@
-# Poing! v0.1.0-alpha.38 — Library names + Rename
+# Poing! v0.1.0-alpha.39 — Atomic save writes + 64 MB import cap
 
-The thirty-eighth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
+The thirty-ninth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
 
-**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.37, so it installs straight over alpha.37 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
+**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.38, so it installs straight over alpha.38 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
 
 ## Download
 
-The signed APK is attached to this release: `poing-v0.1.0-alpha.38.apk` (size + SHA-256 in the Build section below).
+The signed APK is attached to this release: `poing-v0.1.0-alpha.39.apk` (size + SHA-256 in the Build section below).
 
-## What changed in alpha.38
+## What changed in alpha.39
 
-One piece: the library stops showing the cryptic ROM header titles, and you can rename a game yourself.
+Two small pieces of data safety, nothing you have to learn or turn on.
 
-- **Library rows now show a proper name, in this order: your rename first, then the cover-art title, then the filename, then the ROM header title as a last resort.** "AGB KIRBY AM" and "DW 3" are gone — a game with cover art shows the name the art index gives it (e.g. "Tetris (World)"), and one without shows its filename. No re-import needed; names you already have just get friendlier.
-- **Rename: long-press any row or grid cell and pick Rename.** A dialog opens pre-filled with the name the row shows now; save it and the new name sticks — it survives restarts and re-imports, and the list re-sorts under the new name. Saving an empty name clears the rename back to the automatic name. Cover / Saves / Remove stay exactly where they were, as the inline links.
-- **Nothing else changes.** The cover matcher itself is untouched (only which name is displayed changes), and audio, display, RetroAchievements, and controls are exactly as alpha.37 left them.
+- **Saves are written atomically now.** Battery saves, save states, and the RetroAchievements sidecar all go through a temp-file + rename write, so if the app is killed mid-write the old file stays intact — never a torn save. A failed write reports failure instead of leaving a half-written file or a stale temp behind.
+- **Imports are capped at 64 MB.** A file over the cap is refused with a plain message — "File too large — over the 64 MB import limit." — instead of being loaded whole into memory. The cap covers the file itself and the ROM inside a .zip, so a small zip holding a huge uncompressed ROM is refused too. Every commercial GB / GBC / GBA game is at most 32 MB, so the cap is twice the largest real game. Folder imports count over-large files separately in the summary.
+- **Nothing else changes.** Library names + Rename, audio, display, RetroAchievements, and controls are exactly as alpha.38 left them.
 
 ## What is in it
 

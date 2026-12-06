@@ -131,14 +131,19 @@ class LibraryStore(private val root: File) {
      * Import a .zip: the first ROM entry inside wins, and the
      * contained ROM (not the zip) is what gets stored and hashed —
      * that is the hash RetroAchievements needs later. Null when the
-     * zip holds no Game Boy ROM.
+     * zip holds no Game Boy ROM. Alpha.39 — the entry read is
+     * capped at [MAX_ROM_BYTES] too: the zip file itself was
+     * already capped on the way in, but a small zip can still
+     * hold a huge uncompressed ROM (a zip bomb), so the entry
+     * is capped as it is read, never buffered whole.
      */
     fun addZip(bytes: ByteArray, sourceName: String): LibraryGame? {
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && GameSystem.fromExtension(entry.name) != null) {
-                    return addRom(zis.readBytes(), entry.name.substringAfterLast('/'))
+                    val rom = readCapped(zis, MAX_ROM_BYTES) ?: return null
+                    return addRom(rom, entry.name.substringAfterLast('/'))
                 }
                 entry = zis.nextEntry
             }

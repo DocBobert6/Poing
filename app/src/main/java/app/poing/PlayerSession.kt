@@ -718,12 +718,10 @@ class PlayerSession(
         } else {
             save
         }
-        return try {
-            saveStore.saveFile(saveBase).apply { parentFile?.mkdirs() }.writeBytes(bytes)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        // Alpha.39 — the battery save goes through the atomic
+        // writer (audit A4): a kill mid-write leaves the old
+        // save intact, never a torn .sav.
+        return writeFileAtomically(saveStore.saveFile(saveBase), bytes)
     }
 
     /**
@@ -865,12 +863,10 @@ class PlayerSession(
      */
     private fun serializeTo(file: java.io.File): Boolean {
         val state = serializeState() ?: return false
-        return try {
-            file.apply { parentFile?.mkdirs() }.writeBytes(state)
-            true
-        } catch (_: Exception) {
-            false
-        }
+        // Alpha.39 — the state goes through the atomic writer
+        // (audit A4): a kill mid-write leaves the old state
+        // intact, never a torn .stateN.
+        return writeFileAtomically(file, state)
     }
 
     /**
@@ -923,8 +919,9 @@ class PlayerSession(
         try {
             val bytes = RaClient.serializeProgress()
             if (bytes != null) {
-                sidecar.parentFile?.mkdirs()
-                sidecar.writeBytes(bytes)
+                // Alpha.39 — the sidecar goes through the atomic
+                // writer (audit A4), like the state beside it.
+                writeFileAtomically(sidecar, bytes)
             } else if (sidecar.isFile) {
                 sidecar.delete()
             }

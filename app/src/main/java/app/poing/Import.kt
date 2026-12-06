@@ -5,9 +5,55 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+
+/**
+ * Alpha.39 — largest importable ROM, in bytes (audit A9c).
+ * A real GB/GBC/GBA ROM is at most 32 MB; the cap is 64 MB so
+ * a corrupt or lying stream is refused instead of being loaded
+ * whole into memory.
+ */
+const val MAX_ROM_BYTES = 64 * 1024 * 1024
+
+/**
+ * Alpha.39 — reads at most [cap] bytes; returns null when the
+ * stream holds more than [cap] bytes. The over-cap chunk is
+ * never buffered, so a lying stream cannot grow memory without
+ * bound (audit A9c: the old code called readBytes() with no cap
+ * at all). Mirrors Atomic's Library.readCapped.
+ */
+internal fun readCapped(input: InputStream, cap: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var total = 0
+    while (true) {
+        val read = input.read(buffer)
+        if (read == -1) break
+        if (total + read > cap) return null
+        out.write(buffer, 0, read)
+        total += read
+    }
+    return out.toByteArray()
+}
 
 /** The outcome of a folder import: how many games landed, skipped, or failed. */
-data class ImportResult(val imported: Int, val skipped: Int, val failed: Int)
+data class ImportResult(
+    val imported: Int,
+    val skipped: Int,
+    val failed: Int,
+    /** Alpha.39 — of the failures, how many were over the 64 MB import cap. */
+    val tooLarge: Int = 0,
+)
+
+/** The outcome of a single-file import, so the screen can say why a file was refused. */
+sealed interface SingleImportResult {
+    data class Added(val game: LibraryGame) : SingleImportResult
+    /** The file (or the ROM inside its .zip) is over the 64 MB import cap. */
+    data object TooLarge : SingleImportResult
+    /** The file could not be read, or is not a Game Boy ROM. */
+    data object Failed : SingleImportResult
+}
 
 fun displayName(context: Context, uri: Uri): String? {
     return context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -17,16 +63,24 @@ fun displayName(context: Context, uri: Uri): String? {
 }
 
 /**
- * Import one picked file into the library. Returns the game, or
- * null when the file could not be read or is not a Game Boy ROM.
- * The picked file is copied — the library never points at the
- * user's original.
+ * Import one picked file into the library. The picked file is
+ * copied — the library never points at the user's original.
+ * Alpha.39 — the read is capped at [MAX_ROM_BYTES]: a file
+ * over the cap is refused as [SingleImportResult.TooLarge]
+ * instead of being loaded whole into memory, and the .zip
+ * entry inside is capped again in [LibraryStore.addZip], so a
+ * zip bomb cannot get past the cap by compressing well.
  */
-fun importSingleFile(context: Context, store: LibraryStore, uri: Uri): LibraryGame? {
-    val name = displayName(context, uri) ?: return null
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: return null
-    return store.addStream(bytes, name)
+fun importSingleFile(context: Context, store: LibraryStore, uri: Uri): SingleImportResult {
+    val name = displayName(context, uri) ?: return SingleImportResult.Failed
+    val stream = context.contentResolver.openInputStream(uri)
+        ?: return SingleImportResult.Failed
+    // readCapped returns null only for an over-cap stream, so
+    // a null here is too large, not unreadable.
+    val bytes = stream.use { readCapped(it, MAX_ROM_BYTES) }
+        ?: return SingleImportResult.TooLarge
+    val game = store.addStream(bytes, name) ?: return SingleImportResult.Failed
+    return SingleImportResult.Added(game)
 }
 
 /**
@@ -40,6 +94,7 @@ fun importFolder(context: Context, store: LibraryStore, treeUri: Uri): ImportRes
     var imported = 0
     var skipped = 0
     var failed = 0
+    var tooLarge = 0
 
     fun walk(dir: DocumentFile, depth: Int) {
         if (depth > 4) return
@@ -55,10 +110,19 @@ fun importFolder(context: Context, store: LibraryStore, treeUri: Uri): ImportRes
                 continue
             }
             try {
-                val bytes = context.contentResolver.openInputStream(child.uri)
-                    ?.use { it.readBytes() }
+                // Alpha.39 — the read is capped at MAX_ROM_BYTES:
+                // an over-cap file is a failure, counted
+                // separately so the summary can say why. A null
+                // stream is unreadable, not too large.
+                val stream = context.contentResolver.openInputStream(child.uri)
+                if (stream == null) {
+                    failed++
+                    continue
+                }
+                val bytes = stream.use { readCapped(it, MAX_ROM_BYTES) }
                 if (bytes == null) {
                     failed++
+                    tooLarge++
                     continue
                 }
                 if (store.addStream(bytes, name) != null) imported++ else skipped++
@@ -69,7 +133,7 @@ fun importFolder(context: Context, store: LibraryStore, treeUri: Uri): ImportRes
     }
 
     walk(root, 0)
-    return ImportResult(imported, skipped, failed)
+    return ImportResult(imported, skipped, failed, tooLarge)
 }
 
 /**
