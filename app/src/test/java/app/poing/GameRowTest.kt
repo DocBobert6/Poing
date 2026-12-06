@@ -411,12 +411,16 @@ class GameRowTest {
             }
         }
         // The wash loads from disk in a LaunchedEffect — wait
-        // for the zone tag to appear.
+        // for the zone tag to appear. The tag is queried in the
+        // UNMERGED tree: the zone is a plain layout inside the
+        // row's clickable, so semantics merging folds it into
+        // the row node and the merged tree never shows it (the
+        // first version of this test timed out on exactly that).
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            composeRule.onAllNodesWithTag("game-row-wash")
+            composeRule.onAllNodesWithTag("game-row-wash", useUnmergedTree = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("game-row-wash").assertIsDisplayed()
+        composeRule.onNodeWithTag("game-row-wash", useUnmergedTree = true).assertIsDisplayed()
         // The title still reads on the wash, and the buttons
         // are still there — the wash is behind the title, not
         // over it.
@@ -436,7 +440,7 @@ class GameRowTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("game-row-wash").assertDoesNotExist()
+        composeRule.onNodeWithTag("game-row-wash", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
@@ -460,11 +464,13 @@ class GameRowTest {
                 )
             }
         }
+        // Unmerged tree, as in the row test: the zone is a plain
+        // layout inside the cell's clickable, so merging hides it.
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            composeRule.onAllNodesWithTag("game-grid-wash")
+            composeRule.onAllNodesWithTag("game-grid-wash", useUnmergedTree = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithTag("game-grid-wash").assertIsDisplayed()
+        composeRule.onNodeWithTag("game-grid-wash", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -479,6 +485,6 @@ class GameRowTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("game-grid-wash").assertDoesNotExist()
+        composeRule.onNodeWithTag("game-grid-wash", useUnmergedTree = true).assertDoesNotExist()
     }
 }
