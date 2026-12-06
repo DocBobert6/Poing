@@ -8,8 +8,19 @@ package app.poing
  * the key, the label, the value list in the core's order, the
  * documented default, and which options the header marks
  * "(Restart)". The bridge (bridge.cpp) answers GET_VARIABLE for
- * exactly these 17 keys with exactly these defaults — the two
+ * exactly these 15 keys with exactly these defaults — the two
  * tables must agree; CoreOptionsTest pins that.
+ *
+ * Alpha.35 removed the two audio keys (mgba_audio_low_pass_*)
+ * from this list: the bridge DSP is now the only filter, always
+ * on, with no toggle (Robert, 2026-12-05: best GBA audio by
+ * default). The bridge STILL answers both keys — GET_VARIABLE
+ * must answer every key the core defines — with the documented
+ * defaults ("disabled" / "60"), and nothing can change them any
+ * more: no Kotlin path pushes them, because the pushed map is
+ * built from this list (CoreOptionsStore) and the list no
+ * longer contains them. The core one-pole can never stack with
+ * the bridge DSP.
  *
  * One exception: mgba_gb_colors. The header's static list holds
  * only "Grayscale" ("This list is populated at runtime") — the core
@@ -25,7 +36,6 @@ package app.poing
 enum class CoreOptionCategory(val label: String) {
     SYSTEM("System"),
     VIDEO("Video"),
-    AUDIO("Audio"),
     INPUT("Input"),
     PERFORMANCE("Performance"),
 }
@@ -169,26 +179,6 @@ object CoreOptions {
             description = "Simulates LCD ghosting effects. 'Simple' mixes the current and " +
                 "previous frames; 'Smart' only mixes flickering pixels; 'LCD Ghosting' " +
                 "mimics natural LCD response times.",
-        ),
-        CoreOption(
-            key = "mgba_audio_low_pass_filter",
-            label = "Audio Filter",
-            category = CoreOptionCategory.AUDIO,
-            values = listOf("disabled", "enabled"),
-            default = "disabled",
-            restart = false,
-            description = "Enables a low pass audio filter to reduce the 'harshness' of generated audio.",
-        ),
-        CoreOption(
-            key = "mgba_audio_low_pass_range",
-            label = "Audio Filter Level",
-            category = CoreOptionCategory.AUDIO,
-            values = range(5, 95, 5),
-            displayValues = range(5, 95, 5).associateWith { "$it%" },
-            default = "60",
-            restart = false,
-            description = "The cut-off frequency of the low pass audio filter. A higher value " +
-                "increases the perceived 'strength' of the filter.",
         ),
         CoreOption(
             key = "mgba_allow_opposing_directions",

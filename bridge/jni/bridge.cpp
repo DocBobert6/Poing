@@ -18,10 +18,16 @@
 //     XRGB8888 here would show garbage.
 //   - Max frame is 256x224 (Super Game Boy with borders on); GBA is
 //     240x160, GB/GBC are 160x144.
-//   - Audio is resampled to 48 kHz in the bridge with a linear
-//     interpolator (spike-only, same as HowlingDog): the core's
-//     native rates are 32768 Hz (GBA) and 44100 Hz (GB), read from
-//     av_info at load, never hardcoded.
+//   - Audio is resampled to 48 kHz in the bridge with a
+//     band-limited windowed-sinc polyphase FIR (alpha.35), cut at
+//     24 kHz: the core's native rates are 65536 Hz (GBA) and
+//     131072 Hz (GB/GBC), read from av_info at load, never
+//     hardcoded. (The old comment's 32768 Hz / 44100 Hz were
+//     stale — the pinned core returns 65536 / 131072; the
+//     behaviour was always correct because the rates come from
+//     av_info.) GBA audio then runs through the bridge tone
+//     chain (10 kHz Butterworth lowpass, 300 Hz de-mud cut,
+//     tanh soft limiter); GB/GBC get the resampler only.
 //   - Input is player 1 on port 0 only. The core asks for the whole
 //     mask (RETRO_DEVICE_ID_JOYPAD_MASK) and for single buttons;
 //     both read the same mask.
@@ -53,8 +59,10 @@
 //   - Video is a Bitmap copy path (framebuffer -> int[] -> Bitmap).
 //     Correct, but it copies every pixel every frame. The final
 //     renderer (Phase 4+) will draw the core's framebuffer directly.
-//   - Audio is a linear resampler (see above). A proper resampler
-//     belongs in a later phase.
+//   - Audio resampling was a linear interpolator (spike-only).
+//     Alpha.35 replaced it with the band-limited resampler +
+//     GBA tone chain above; the core's one-pole low-pass stays
+//     OFF — the bridge DSP is the only filter, never stacked.
 //   - Battery saves: the core does NOT write .sav files itself —
 //     retro_load_game only allocates the save-RAM buffer and
 //     retro_unload_game only frees it. The frontend persists the
@@ -81,6 +89,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <atomic>
+#include <math.h>
 
 #include "libretro.h"
 #include "ra_client.h"
@@ -134,28 +143,23 @@ static int g_audio_count = 0; // frames held
 static bool g_audio_overflow = false;
 static pthread_mutex_t g_audio_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-// Resampler state (input rate set from av_info after load).
-// Performance fix 9 — the position and step are fixed-point
-// Q16.16, not doubles: the push runs per output sample, and
-// the double math plus two modulos per sample were the hot
-// path. The step is set at load (see the g_av_rate setup);
-// it is clamped to at least 1, so the position always
-// advances. The lerp product is int64 (a 16-bit delta times
-// a 16-bit fraction can exceed int32), shifted back down;
-// it differs from the old double lerp by at most 1 LSB.
-static double g_resample_rate = 0.0; // core sample rate
-static int32_t g_resample_pos_fp = 0; // position in input frames, Q16.16
-static int32_t g_resample_step_fp = 65536; // input frames per output frame, Q16.16
-static int16_t g_resample_prev_l = 0;
-static int16_t g_resample_prev_r = 0;
-static bool g_resample_have_prev = false;
+// Audio DSP (alpha.35) — band-limited resampler + GBA tone
+// chain. Replaces the spike-only linear interpolator (and its
+// Q16.16 fixed-point state from performance fix 9): the resampler
+// is a windowed-sinc polyphase FIR, cut at 24 kHz, and the GBA
+// tone chain is a 10 kHz Butterworth lowpass + 300 Hz de-mud cut
+// + tanh soft limiter. Exactly ONE filter: the core one-pole
+// stays disabled (see kCoreOptionDefaults), never stacked.
+// The resampler state lives in the DSP section below
+// (dsp_reset / dsp_push_input); the only rate the push checks
+// is g_dsp_in_rate, set from av_info at load.
 
 /* Performance fix 9 — when set, bridge_audio_push drops the
  * batch without resampling (off-speed / muted: nobody hears
  * the samples, so the work is pure waste). Set from Kotlin
  * (Bridge.nativeSetAudioDiscard), read on the emu thread
- * only; the previous-sample flag is emu-thread-only too, so
- * the discard branch resets it without the mutex. */
+ * only; the DSP stream state is emu-thread-only too, so the
+ * discard branch resets it without the mutex. */
 static std::atomic<bool> g_audio_discard{false};
 
 // Input: player-1 joypad bitmask, bits are (1 << RETRO_DEVICE_ID_JOYPAD_*).
@@ -245,7 +249,11 @@ static const struct {
     {"mgba_sgb_borders", "ON"},
     {"mgba_color_correction", "OFF"},
     {"mgba_interframe_blending", "OFF"},
-    {"mgba_audio_low_pass_filter", "disabled"},
+    {"mgba_audio_low_pass_filter", "disabled"}, // load-bearing:
+    // the bridge DSP (alpha.35) is the ONLY filter — the core
+    // one-pole must stay disabled, never stacked. The Kotlin
+    // UI no longer offers this key at all; the bridge still
+    // answers it because GET_VARIABLE must answer every key.
     {"mgba_audio_low_pass_range", "60"},
     {"mgba_allow_opposing_directions", "no"},
     {"mgba_solar_sensor_level", "0"},
@@ -685,57 +693,379 @@ static void bridge_video(const void *data, unsigned width, unsigned height,
     pthread_mutex_unlock(&g_frame_mutex);
 }
 
-// Spike-only linear resampler: core rate -> 48 kHz, stereo.
-// Appends resampled frames to the ring buffer; drops the oldest
-// frames (and flags it) if the reader falls behind.
-// Performance fix 9 — fixed-point Q16.16 (see the state
-// comment above) and a power-of-two ring mask: AUDIO_RING_FRAMES
-// is 16384, so (x & 16383) is the wrap, no modulo per sample.
+// ---------------------------------------------------------------------------
+// Audio DSP (alpha.35)
+//
+// The bridge is the only filter in the audio path: the core's
+// one-pole low-pass stays disabled (kCoreOptionDefaults), and the
+// DSP below is exactly one chain — resampler for every system,
+// tone shaping for GBA only.
+//
+// 1. Resampler — windowed-sinc polyphase FIR, cut at 24 kHz.
+//    The core delivers 65536 Hz (GBA) or 131072 Hz (GB/GBC); the
+//    output is 48000 Hz, so both rates are DOWNSAMPLES and the
+//    24 kHz cutoff is the anti-alias cutoff (the output Nyquist).
+//    The linear interpolator it replaces had no anti-aliasing:
+//    its images of high-frequency content folded back into the
+//    audible band (a 20 kHz tone imaging at 45.5 kHz, aliasing
+//    to 2.5 kHz on the 48 kHz stream) — the hash the Nov 15
+//    research identified, which no post-resampler filter can
+//    remove. The FIR removes everything above 24 kHz before
+//    the rate change, so nothing folds back.
+//    Kernel: h(t) = (L/M) * sinc((L/M) * t) * kaiser(t / 64),
+//    t in input samples, L/M = 48000 / in_rate, Kaiser beta
+//    8.6 (~-80 dB sidelobes), 129 taps (half-length 64). The
+//    table holds one phase per fractional step (L phases);
+//    each phase's weights are normalised to sum exactly 1, so
+//    the DC gain is unity at every phase. The kernel needs 64
+//    future input samples, so the output lags the input by 64
+//    frames (~1 ms at 65536 Hz) — inaudible, and the ring +
+//    AudioTrack buffering dwarfs it.
+//    Phase tracking is exact integer arithmetic: the output
+//    position advances by M/L input frames per output, tracked
+//    as (base, phase) with base an input index and phase in
+//    [0, L) — no float drift over a session.
+// 2. GBA tone chain (GBA only) — RBJ 2nd-order Butterworth
+//    lowpass, fc 10 kHz, Q 1/sqrt(2), at 48 kHz; RBJ peaking
+//    cut -2 dB at 300 Hz, Q 0.7 (de-mud); tanh soft limiter at
+//    -1 dBFS (T = 10^(-1/20)), y = T * tanh(x / T). GB/GBC get
+//    the resampler only — their tone does not change.
+//    The 10 kHz cutoff is Atomic's approved value; the host
+//    proof (bridge/tests/video_test.cpp, test_dsp_proof) shows
+//    no harshness at 10 kHz and falls back to 6.5 kHz if it
+//    ever does — the cutoff is the DSP_GBA_FC_HZ constant.
+// 3. No setting, no toggle: the chain is always on, for every
+//    game. The only way to hear raw core audio is gone by
+//    design (Robert, 2026-12-05: best GBA audio by default).
+//
+// Threading: the table is built at load (nativeLoadGame, before
+// any retro_run) and freed at unload; the stream state (history,
+// phase, biquad states) is emu-thread-only, like the old
+// resampler state, and is reset on discard-resume.
+// ---------------------------------------------------------------------------
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define DSP_CUTOFF_HZ 24000.0
+#define DSP_TAPS_HALF 64
+#define DSP_TAPS (2 * DSP_TAPS_HALF + 1)
+#define DSP_HIST_FRAMES 256
+#define DSP_KAISER_BETA 8.6
+#define DSP_GBA_FC_HZ 10000.0
+#define DSP_GBA_Q 0.7071067811865476 // 1/sqrt(2), Butterworth
+#define DSP_DEMUD_FC_HZ 300.0
+#define DSP_DEMUD_GAIN_DB -2.0
+#define DSP_DEMUD_Q 0.7
+#define DSP_LIMIT_T 0.8912509381337456 // 10^(-1/20), -1 dBFS
+
+// Modified Bessel function I0, power series (Abramowitz &
+// Stegun 9.6.12). Converges in a handful of terms for
+// |x| <= 8.6; used only for the Kaiser window at table build.
+static double dsp_bessel_i0(double x) {
+    double sum = 1.0;
+    double term = 1.0;
+    double x2 = (x * x) / 4.0;
+    for (int k = 1; k < 40; ++k) {
+        term *= x2 / ((double)k * (double)k);
+        sum += term;
+        if (term < 1e-15 * sum)
+            break;
+    }
+    return sum;
+}
+
+static double dsp_sinc(double x) {
+    if (x == 0.0)
+        return 1.0;
+    double px = M_PI * x;
+    return sin(px) / px;
+}
+
+static int dsp_gcd(int a, int b) {
+    while (b != 0) {
+        int t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+// RBJ biquad (Audio EQ Cookbook), Transposed Direct Form II.
+// Coefficients are normalised (a0 = 1); s1/s2 are the state.
+struct DspBiquad {
+    double b0, b1, b2, a1, a2;
+    double s1, s2;
+};
+
+static void dsp_biquad_lowpass(DspBiquad *b, double fc, double q,
+                               double fs) {
+    double w0 = 2.0 * M_PI * fc / fs;
+    double cw = cos(w0);
+    double alpha = sin(w0) / (2.0 * q);
+    double b0 = (1.0 - cw) / 2.0;
+    double b1 = 1.0 - cw;
+    double b2 = (1.0 - cw) / 2.0;
+    double a0 = 1.0 + alpha;
+    double a1 = -2.0 * cw;
+    double a2 = 1.0 - alpha;
+    b->b0 = b0 / a0;
+    b->b1 = b1 / a0;
+    b->b2 = b2 / a0;
+    b->a1 = a1 / a0;
+    b->a2 = a2 / a0;
+    b->s1 = 0.0;
+    b->s2 = 0.0;
+}
+
+static void dsp_biquad_peaking(DspBiquad *b, double fc, double q,
+                               double gain_db, double fs) {
+    double A = pow(10.0, gain_db / 40.0);
+    double w0 = 2.0 * M_PI * fc / fs;
+    double cw = cos(w0);
+    double alpha = sin(w0) / (2.0 * q);
+    double b0 = 1.0 + alpha * A;
+    double b1 = -2.0 * cw;
+    double b2 = 1.0 - alpha * A;
+    double a0 = 1.0 + alpha / A;
+    double a1 = -2.0 * cw;
+    double a2 = 1.0 - alpha / A;
+    b->b0 = b0 / a0;
+    b->b1 = b1 / a0;
+    b->b2 = b2 / a0;
+    b->a1 = a1 / a0;
+    b->a2 = a2 / a0;
+    b->s1 = 0.0;
+    b->s2 = 0.0;
+}
+
+static inline double dsp_biquad_run(DspBiquad *b, double x) {
+    double y = b->b0 * x + b->s1;
+    b->s1 = b->b1 * x - b->a1 * y + b->s2;
+    b->s2 = b->b2 * x - b->a2 * y;
+    return y;
+}
+
+static double g_dsp_in_rate = 0.0; // core sample rate (65536 / 131072)
+static int g_dsp_L = 0;             // 48000 / gcd
+static int g_dsp_M = 0;             // in_rate / gcd
+static float *g_dsp_table = nullptr; // L phases x DSP_TAPS, built at load
+static int16_t g_dsp_hist[DSP_HIST_FRAMES * 2];
+static int64_t g_dsp_in_idx = 0; // next input frame index
+static int64_t g_dsp_base = 0;   // integer input index of next output
+static int g_dsp_phase = 0;      // fractional phase, 0..L-1
+static bool g_dsp_gba = false;
+static DspBiquad g_dsp_lp_l, g_dsp_lp_r, g_dsp_pk_l, g_dsp_pk_r;
+
+// Build the polyphase table for the given input rate. Returns
+// false when the rate is unusable (the caller then leaves the
+// DSP off and the push drops the batch — silence rather than
+// wrong audio). The old table, if any, is freed first; the
+// table is built BEFORE the rate flag is set, so the push can
+// never see a half-built table.
+static bool dsp_build_table(double in_rate) {
+    int rate = (int)(in_rate + 0.5);
+    if (rate < 1000 || rate > 192000)
+        return false;
+    int g = dsp_gcd(AUDIO_OUT_RATE, rate);
+    int L = AUDIO_OUT_RATE / g;
+    int M = rate / g;
+    float *table = (float *)malloc((size_t)L * DSP_TAPS * sizeof(float));
+    if (!table)
+        return false;
+    double scale = (double)L / (double)M; // 2 * fc / fin
+    double i0_beta = dsp_bessel_i0(DSP_KAISER_BETA);
+    for (int q = 0; q < L; ++q) {
+        double frac = (double)q / (double)L;
+        double sum = 0.0;
+        for (int j = 0; j < DSP_TAPS; ++j) {
+            double t = (double)(j - DSP_TAPS_HALF) - frac;
+            double s = dsp_sinc(scale * t);
+            double u = t / (double)DSP_TAPS_HALF;
+            double w = 0.0;
+            if (u >= -1.0 && u <= 1.0) {
+                double v = 1.0 - u * u;
+                w = dsp_bessel_i0(DSP_KAISER_BETA * sqrt(v)) / i0_beta;
+            }
+            double h = scale * s * w;
+            table[(size_t)q * DSP_TAPS + j] = (float)h;
+            sum += h;
+        }
+        // Normalise: unity DC gain at every phase.
+        float inv = (float)(1.0 / sum);
+        for (int j = 0; j < DSP_TAPS; ++j)
+            table[(size_t)q * DSP_TAPS + j] *= inv;
+    }
+    free(g_dsp_table);
+    g_dsp_table = table;
+    g_dsp_L = L;
+    g_dsp_M = M;
+    return true;
+}
+
+// Reset the stream state only (history, phase, biquad states).
+// Emu-thread-only, no mutex — called from the push's discard
+// branch and from dsp_reset.
+static void dsp_reset_stream(void) {
+    memset(g_dsp_hist, 0, sizeof(g_dsp_hist));
+    g_dsp_in_idx = 0;
+    g_dsp_base = 0;
+    g_dsp_phase = 0;
+    g_dsp_lp_l.s1 = g_dsp_lp_l.s2 = 0.0;
+    g_dsp_lp_r.s1 = g_dsp_lp_r.s2 = 0.0;
+    g_dsp_pk_l.s1 = g_dsp_pk_l.s2 = 0.0;
+    g_dsp_pk_r.s1 = g_dsp_pk_r.s2 = 0.0;
+}
+
+// (Re)build the DSP for a game: input rate from av_info, GBA
+// flag from the frame geometry (240x160 is uniquely GBA; GB is
+// 160x144, SGB 256x224). Returns false when the rate is
+// unusable.
+static bool dsp_reset(double in_rate, bool gba) {
+    if (!dsp_build_table(in_rate))
+        return false;
+    dsp_biquad_lowpass(&g_dsp_lp_l, DSP_GBA_FC_HZ, DSP_GBA_Q,
+                       (double)AUDIO_OUT_RATE);
+    dsp_biquad_lowpass(&g_dsp_lp_r, DSP_GBA_FC_HZ, DSP_GBA_Q,
+                       (double)AUDIO_OUT_RATE);
+    dsp_biquad_peaking(&g_dsp_pk_l, DSP_DEMUD_FC_HZ, DSP_DEMUD_Q,
+                       DSP_DEMUD_GAIN_DB, (double)AUDIO_OUT_RATE);
+    dsp_biquad_peaking(&g_dsp_pk_r, DSP_DEMUD_FC_HZ, DSP_DEMUD_Q,
+                       DSP_DEMUD_GAIN_DB, (double)AUDIO_OUT_RATE);
+    dsp_reset_stream();
+    g_dsp_gba = gba;
+    g_dsp_in_rate = in_rate;
+    return true;
+}
+
+// Free the table at unload; the push's rate guard then drops
+// any stray batch.
+static void dsp_free(void) {
+    free(g_dsp_table);
+    g_dsp_table = nullptr;
+    g_dsp_L = 0;
+    g_dsp_M = 0;
+    g_dsp_in_rate = 0.0;
+    g_dsp_gba = false;
+}
+
+// Write one resampled frame to the ring; drops the oldest
+// frame (and flags it) if the reader falls behind. Called
+// with g_audio_mutex held.
+static void dsp_ring_write(int16_t out_l, int16_t out_r) {
+    if (g_audio_count >= AUDIO_RING_FRAMES) {
+        g_audio_tail = (g_audio_tail + 1) & (AUDIO_RING_FRAMES - 1);
+        g_audio_count--;
+        g_audio_overflow = true;
+    }
+    g_audio_ring[g_audio_head * 2] = out_l;
+    g_audio_ring[g_audio_head * 2 + 1] = out_r;
+    g_audio_head = (g_audio_head + 1) & (AUDIO_RING_FRAMES - 1);
+    g_audio_count++;
+}
+
+// GBA tone chain on one resampled frame (int16 units in,
+// int16 out): Butterworth lowpass -> de-mud peaking -> tanh
+// soft limiter. GB/GBC never call this — their tone is the
+// resampler alone, plus a clamp.
+static void dsp_tone_gba(double acc_l, double acc_r, int16_t *out_l,
+                         int16_t *out_r) {
+    double xl = acc_l / 32768.0;
+    double xr = acc_r / 32768.0;
+    xl = dsp_biquad_run(&g_dsp_lp_l, xl);
+    xr = dsp_biquad_run(&g_dsp_lp_r, xr);
+    xl = dsp_biquad_run(&g_dsp_pk_l, xl);
+    xr = dsp_biquad_run(&g_dsp_pk_r, xr);
+    const double T = DSP_LIMIT_T;
+    xl = T * tanh(xl / T);
+    xr = T * tanh(xr / T);
+    long il = lround(xl * 32768.0);
+    long ir = lround(xr * 32768.0);
+    if (il > 32767)
+        il = 32767;
+    if (il < -32768)
+        il = -32768;
+    if (ir > 32767)
+        ir = 32767;
+    if (ir < -32768)
+        ir = -32768;
+    *out_l = (int16_t)il;
+    *out_r = (int16_t)ir;
+}
+
+// Emit the output frame at (g_dsp_base, g_dsp_phase): the
+// polyphase FIR over the history ring, then the tone chain
+// (GBA) or a clamp (GB/GBC). Caller guarantees the kernel's
+// newest tap (base + 64) is in the history.
+static void dsp_emit_one(void) {
+    const float *w = g_dsp_table + (size_t)g_dsp_phase * DSP_TAPS;
+    double acc_l = 0.0;
+    double acc_r = 0.0;
+    for (int j = 0; j < DSP_TAPS; ++j) {
+        int64_t idx = g_dsp_base + (j - DSP_TAPS_HALF);
+        if (idx < 0)
+            continue; // pre-roll silence
+        const int16_t *s =
+            &g_dsp_hist[(size_t)(idx & (DSP_HIST_FRAMES - 1)) * 2];
+        double c = (double)w[j];
+        acc_l += c * (double)s[0];
+        acc_r += c * (double)s[1];
+    }
+    if (g_dsp_gba) {
+        int16_t ol, orr;
+        dsp_tone_gba(acc_l, acc_r, &ol, &orr);
+        dsp_ring_write(ol, orr);
+    } else {
+        long il = lround(acc_l);
+        long ir = lround(acc_r);
+        if (il > 32767)
+            il = 32767;
+        if (il < -32768)
+            il = -32768;
+        if (ir > 32767)
+            ir = 32767;
+        if (ir < -32768)
+            ir = -32768;
+        dsp_ring_write((int16_t)il, (int16_t)ir);
+    }
+    // Advance the output position by M/L input frames.
+    g_dsp_phase += g_dsp_M;
+    while (g_dsp_phase >= g_dsp_L) {
+        g_dsp_phase -= g_dsp_L;
+        g_dsp_base++;
+    }
+}
+
+// Band-limited resampler + GBA tone chain (alpha.35): core
+// rate -> 48 kHz, stereo. Appends resampled frames to the ring
+// buffer. The ring mask is a power of two (AUDIO_RING_FRAMES
+// is 16384, so (x & 16383) is the wrap, no modulo per sample)
+// — performance fix 9, kept.
 static void bridge_audio_push(const int16_t *data, size_t frames) {
-    if (g_resample_rate <= 0.0)
+    if (g_dsp_in_rate <= 0.0 || !g_dsp_table)
         return;
     if (g_audio_discard.load(std::memory_order_relaxed)) {
         // Off-speed / muted: drop the batch without
-        // resampling, and forget the previous sample so the
-        // resampler re-syncs cleanly when it resumes.
-        g_resample_have_prev = false;
+        // resampling, and reset the DSP stream state so it
+        // re-syncs cleanly when it resumes.
+        dsp_reset_stream();
         return;
     }
     pthread_mutex_lock(&g_audio_mutex);
     for (size_t i = 0; i < frames; ++i) {
         int16_t in_l = data[i * 2];
         int16_t in_r = data[i * 2 + 1];
-        if (!g_resample_have_prev) {
-            g_resample_prev_l = in_l;
-            g_resample_prev_r = in_r;
-            g_resample_have_prev = true;
-            g_resample_pos_fp = 0;
-            continue;
-        }
-        // g_resample_pos_fp is the position of the next output
-        // sample within [prev, cur], Q16.16: 0 = at prev,
-        // 65536 = at cur. Emit while it falls inside this
-        // interval, then carry the remainder.
-        while (g_resample_pos_fp < 65536) {
-            int32_t out_l = (int32_t)(g_resample_prev_l +
-                (((int64_t)(in_l - g_resample_prev_l) * g_resample_pos_fp) >> 16));
-            int32_t out_r = (int32_t)(g_resample_prev_r +
-                (((int64_t)(in_r - g_resample_prev_r) * g_resample_pos_fp) >> 16));
-            if (g_audio_count >= AUDIO_RING_FRAMES) {
-                // Reader is behind: drop the oldest frame.
-                g_audio_tail = (g_audio_tail + 1) & (AUDIO_RING_FRAMES - 1);
-                g_audio_count--;
-                g_audio_overflow = true;
-            }
-            g_audio_ring[g_audio_head * 2] = (int16_t)out_l;
-            g_audio_ring[g_audio_head * 2 + 1] = (int16_t)out_r;
-            g_audio_head = (g_audio_head + 1) & (AUDIO_RING_FRAMES - 1);
-            g_audio_count++;
-            g_resample_pos_fp += g_resample_step_fp;
-        }
-        g_resample_pos_fp -= 65536;
-        g_resample_prev_l = in_l;
-        g_resample_prev_r = in_r;
+        g_dsp_hist[(size_t)(g_dsp_in_idx & (DSP_HIST_FRAMES - 1)) * 2] =
+            in_l;
+        g_dsp_hist[(size_t)(g_dsp_in_idx & (DSP_HIST_FRAMES - 1)) * 2 + 1] =
+            in_r;
+        g_dsp_in_idx++;
+        // Emit every output whose kernel is complete (its
+        // newest tap is in the history); the output lags the
+        // input by 64 frames.
+        while (g_dsp_base + DSP_TAPS_HALF < g_dsp_in_idx)
+            dsp_emit_one();
     }
     pthread_mutex_unlock(&g_audio_mutex);
 }
@@ -841,15 +1171,15 @@ Java_app_poing_Bridge_nativeLoadGame(JNIEnv *env, jobject /* thiz */,
     g_av_height = (int)av.geometry.base_height;
     g_av_fps = av.timing.fps;
     g_av_rate = av.timing.sample_rate;
-    g_resample_rate = g_av_rate;
-    // Performance fix 9 — the fixed-point resampler step,
-    // Q16.16: input frames per output frame. Clamped to at
-    // least 1, so the position always advances.
-    g_resample_step_fp = (int32_t)(g_av_rate * 65536.0 / (double)AUDIO_OUT_RATE);
-    if (g_resample_step_fp < 1)
-        g_resample_step_fp = 1;
-    g_resample_pos_fp = 0;
-    g_resample_have_prev = false;
+    // Alpha.35 — build the DSP for this game: the resampler
+    // from av_info's rate, the GBA tone chain when the frame
+    // geometry is the GBA's 240x160 (GB is 160x144, SGB
+    // 256x224). A failed table build leaves the DSP off and
+    // the push drops audio — silence rather than wrong audio.
+    if (!dsp_reset(g_av_rate, g_av_width == 240 && g_av_height == 160)) {
+        LOGW("DSP table build failed for rate %.1f Hz; audio off",
+             g_av_rate);
+    }
     g_loaded = true;
     LOGI("game loaded: %dx%d @ %.3f fps, audio %.1f Hz",
          g_av_width, g_av_height, g_av_fps, g_av_rate);
@@ -1020,6 +1350,10 @@ Java_app_poing_Bridge_nativeUnloadGame(JNIEnv * /* env */,
     g_cam_frame_cb = NULL;
     pthread_mutex_lock(&g_audio_mutex);
     g_audio_head = g_audio_tail = g_audio_count = 0;
+    // Alpha.35 — free the DSP table with the game (the push's
+    // rate guard then drops any stray batch); the next load
+    // rebuilds it for the new game's rate and system.
+    dsp_free();
     pthread_mutex_unlock(&g_audio_mutex);
     g_frame_ready = false;
     // Performance fix 5 — forget the last handed-out frame with

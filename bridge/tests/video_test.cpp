@@ -295,76 +295,229 @@ static void test_dirty_detection(void) {
     CHECK(frame_is_new(g_frame_w, g_frame_h) == true);
 }
 
-/* Performance fix 9 — the fixed-point resampler: Q16.16
- * position/step, a power-of-two ring mask instead of the
- * modulo, and the discard flag. The reference is the double
- * math the old code did: at 32768 Hz in, the step is
- * 44739 (Q16.16), so the first outputs of a 0,100,200...
- * ramp are 0, 68, 136 — pinned exactly, not approximately.
+/* Alpha.35 — the audio DSP: band-limited resampler + GBA tone
+ * chain. Replaces the fixed-point linear resampler (performance
+ * fix 9) and its pinned 0/68/136 outputs: the resampler is now
+ * a windowed-sinc polyphase FIR, so the ramp outputs change
+ * (pinned below from the new code), and the spectral proof in
+ * test_dsp_proof measures what the pins cannot — fold-back
+ * products gone, flat passband, the 10 kHz vs 6.5 kHz answer,
+ * the de-mud cut, the limiter ceiling. The proof is the
+ * record; the pins are the regression locks.
  */
-static void test_audio_resample(void) {
-    /* 32768 Hz in, 48000 Hz out. */
-    g_resample_rate = 32768.0;
-    g_resample_step_fp = (int32_t)(32768.0 * 65536.0 / 48000.0);
-    if (g_resample_step_fp < 1)
-        g_resample_step_fp = 1;
-    g_resample_pos_fp = 0;
-    g_resample_have_prev = false;
+
+/* Drain the audio ring into out (up to maxFrames), in order,
+ * and return the frame count. */
+static int dsp_drain(int16_t *out, int maxFrames) {
+    int n = g_audio_count < maxFrames ? g_audio_count : maxFrames;
+    for (int i = 0; i < n; ++i) {
+        out[i * 2] = g_audio_ring[g_audio_tail * 2];
+        out[i * 2 + 1] = g_audio_ring[g_audio_tail * 2 + 1];
+        g_audio_tail = (g_audio_tail + 1) & (AUDIO_RING_FRAMES - 1);
+    }
+    g_audio_count -= n;
+    return n;
+}
+
+/* Feed in_frames of stereo input through the DSP and capture
+ * the output. in_rate/gba select the DSP; the ring is drained
+ * between pushes so a long capture never overflows it. A
+ * silence flush at the end lets the kernel's 64-frame
+ * lookahead (and the biquad ring-down) emerge. Returns the
+ * output frame count (<= out_cap). */
+static int dsp_run(double in_rate, bool gba, const int16_t *in,
+                   int in_frames, int16_t *out, int out_cap) {
+    CHECK(dsp_reset(in_rate, gba));
     g_audio_head = 0;
     g_audio_tail = 0;
     g_audio_count = 0;
     g_audio_overflow = false;
     g_audio_discard.store(false);
+    int got = 0;
+    const int CH = 1024;
+    for (int off = 0; off < in_frames; off += CH) {
+        int n = in_frames - off < CH ? in_frames - off : CH;
+        bridge_audio_push(in + (size_t)off * 2, (size_t)n);
+        got += dsp_drain(out + (size_t)got * 2, out_cap - got);
+    }
+    static int16_t silence[2048 * 2];
+    memset(silence, 0, sizeof(silence));
+    for (int k = 0; k < 4; ++k) {
+        bridge_audio_push(silence, 2048);
+        got += dsp_drain(out + (size_t)got * 2, out_cap - got);
+    }
+    return got;
+}
 
-    /* A ramp: 100 input frames, L = R = i * 100. The first
-     * sample seeds prev (no output); the rest interpolate. */
-    int16_t in[200];
+static void gen_tone(int16_t *buf, int frames, double freq, double amp,
+                     double rate) {
+    for (int i = 0; i < frames; ++i) {
+        double v = amp * sin(2.0 * M_PI * freq * (double)i / rate);
+        int16_t s = (int16_t)lround(v * 32767.0);
+        buf[i * 2] = s;
+        buf[i * 2 + 1] = s;
+    }
+}
+
+/* Goertzel magnitude at freq Hz over n samples starting at
+ * buf (mono: channel ch of the stereo interleave), at sample
+ * rate fs. Returns linear peak amplitude: a full-scale sine
+ * reads ~1.0. */
+static double goertzel(const int16_t *buf, int n, int ch, double freq,
+                       double fs) {
+    double w = 2.0 * M_PI * freq / fs;
+    double cw = cos(w);
+    double coeff = 2.0 * cw;
+    double s1 = 0.0, s2 = 0.0;
+    for (int i = 0; i < n; ++i) {
+        double x = (double)buf[i * 2 + ch] / 32768.0;
+        double s0 = x + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    double real = s1 - s2 * cw;
+    double imag = s2 * sin(w);
+    return 2.0 * sqrt(real * real + imag * imag) / (double)n;
+}
+
+/* Analytic magnitude response of a biquad given its
+ * normalised coefficients — the reference the running filter
+ * is measured against (the coefficients themselves are pinned
+ * against an independent Python computation in
+ * test_dsp_biquad_coeffs). */
+static double biquad_gain(double b0, double b1, double b2, double a1,
+                          double a2, double freq, double fs) {
+    double w = 2.0 * M_PI * freq / fs;
+    double cw = cos(w), sw = sin(w);
+    double cw2 = cos(2.0 * w), sw2 = sin(2.0 * w);
+    double nr = b0 + b1 * cw + b2 * cw2;
+    double ni = -b1 * sw - b2 * sw2;
+    double dr = 1.0 + a1 * cw + a2 * cw2;
+    double di = -a1 * sw - a2 * sw2;
+    return sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+
+/* The OLD linear interpolator, reimplemented here as the
+ * negative control: the spectral proof must SEE fold-back
+ * through it (a loud spur), so a pass on the new path means
+ * the filter removed it — not that the measurement is blind.
+ * Same shape as the removed bridge_audio_push: Q16.16
+ * position, lerp between prev and cur, 48 kHz out. */
+static int old_lerp_run(double in_rate, const int16_t *in, int in_frames,
+                        int16_t *out, int out_cap) {
+    int32_t step = (int32_t)(in_rate * 65536.0 / 48000.0);
+    if (step < 1)
+        step = 1;
+    int32_t pos = 0;
+    int16_t prev = 0;
+    int have_prev = 0;
+    int got = 0;
+    for (int i = 0; i < in_frames && got < out_cap; ++i) {
+        int16_t cur = in[i * 2];
+        if (!have_prev) {
+            prev = cur;
+            have_prev = 1;
+            pos = 0;
+            continue;
+        }
+        while (pos < 65536 && got < out_cap) {
+            int32_t v = (int32_t)(prev +
+                (int)(((int64_t)(cur - prev) * pos) >> 16));
+            out[got * 2] = (int16_t)v;
+            out[got * 2 + 1] = (int16_t)v;
+            ++got;
+            pos += step;
+        }
+        pos -= 65536;
+        prev = cur;
+    }
+    return got;
+}
+
+static void test_dsp_resample_ramp(void) {
+    /* 65536 Hz in (GBA), 48000 Hz out, resampler only (the
+     * GBA flag is off, so no tone chain). A ramp: 100 input
+     * frames, L = R = i * 100. The first outputs are the
+     * windowed-sinc interpolation of the ramp — pinned from
+     * the new code (the old 0/68/136 were the linear
+     * interpolator's). The output lags the input by the
+     * kernel's 64-frame lookahead, so only the tail of the
+     * ramp emerges before the silence flush; the peak output
+     * is the ramp's end. */
+    static int16_t in[200];
+    for (int i = 0; i < 100; ++i) {
+        in[i * 2] = (int16_t)(i * 100);
+        in[i * 2 + 1] = (int16_t)(i * 100);
+    }
+    static int16_t out[1024 * 2];
+    int got = dsp_run(65536.0, false, in, 100, out, 1024);
+    /* The ramp yields ~26 outputs; the silence flush fills
+     * the capture to its 1024 cap. */
+    CHECK(got == 1024);
+    /* Rising through the ramp region — the windowed sinc
+     * rings by ~1 LSB, so allow a 2-LSB dip — then the flush
+     * decays. The peak is the ramp's end PLUS the Gibbs
+     * overshoot of the sharp FIR on the ramp's abrupt end
+     * (~10% for this kernel): the ramp value (9900) must be
+     * reached, and the overshoot must stay bounded. The
+     * first outputs are pinned (tolerance 2 — the kernel is
+     * floating-point, so a cross-libm ulp may move them a
+     * least-significant bit; an algorithmic change moves
+     * them by tens). */
+    int peak = 0;
+    for (int i = 0; i < got; ++i) {
+        if (out[i * 2] > peak)
+            peak = out[i * 2];
+    }
+    CHECK(peak >= 9800 && peak <= 11500);
+    CHECK(out[0] >= 7 - 2 && out[0] <= 7 + 2);
+    CHECK(out[2] >= 135 - 2 && out[2] <= 135 + 2);
+    CHECK(out[4] >= 274 - 2 && out[4] <= 274 + 2);
+    for (int i = 1; i < 20 && i < got; ++i)
+        CHECK(out[i * 2] >= out[(i - 1) * 2] - 2);
+    printf("video_test: dsp ramp ok (got %d, peak %d, first %d %d %d)\n",
+           got, peak, out[0], out[2], out[4]);
+}
+
+static void test_dsp_discard_and_wrap(void) {
+    /* Discard: the batch is dropped without resampling, the
+     * count does not move, and the DSP stream resets so the
+     * next batch re-syncs cleanly (in_idx back to 0). */
+    CHECK(dsp_reset(65536.0, false));
+    g_audio_head = 0;
+    g_audio_tail = 0;
+    g_audio_count = 0;
+    g_audio_overflow = false;
+    g_audio_discard.store(false);
+    static int16_t in[200];
     for (int i = 0; i < 100; ++i) {
         in[i * 2] = (int16_t)(i * 100);
         in[i * 2 + 1] = (int16_t)(i * 100);
     }
     bridge_audio_push(in, 100);
-    /* ~99 intervals * 48000/32768 = ~145 outputs. */
-    CHECK(g_audio_count > 130 && g_audio_count < 150);
-    /* The output is the ramp, interpolated: first 0, then
-     * 68 (100 * 44739 / 65536), then 136. */
-    CHECK(g_audio_ring[0] == 0);
-    CHECK(g_audio_ring[2] == 68);
-    CHECK(g_audio_ring[4] == 136);
-    /* Monotone, and the last output is in the final
-     * interval [9800, 9900]. */
-    for (int i = 1; i < g_audio_count; ++i) {
-        CHECK(g_audio_ring[i * 2] >= g_audio_ring[(i - 1) * 2]);
-    }
-    int16_t last = g_audio_ring[(g_audio_count - 1) * 2];
-    CHECK(last >= 9800 && last <= 9900);
-
-    /* Discard: the batch is dropped without resampling, the
-     * count does not move, and the resampler forgets its
-     * previous sample so it re-syncs cleanly. */
     int count_before = g_audio_count;
+    CHECK(count_before > 0);
     g_audio_discard.store(true);
     bridge_audio_push(in, 100);
     CHECK(g_audio_count == count_before);
-    CHECK(g_resample_have_prev == false);
+    CHECK(g_dsp_in_idx == 0);
     g_audio_discard.store(false);
     bridge_audio_push(in, 100);
     CHECK(g_audio_count > count_before);
 
-    /* Ring wrap: 48000 Hz in is one output per input, so
-     * 20000 frames are 19999 outputs into a 16384-frame
-     * ring — it fills, drops the oldest, and both ends
-     * wrap to 19999 % 16384 = 3615. The sawtooth input
-     * (i % 50) * 100 keeps every sample in int16 range. */
-    g_resample_rate = 48000.0;
-    g_resample_step_fp = 65536;
-    g_resample_pos_fp = 0;
-    g_resample_have_prev = false;
+    /* Ring wrap at 48000 Hz in: the kernel is the delta
+     * (scale 1, integer phases), so output k is input k, but
+     * delayed by the 64-frame lookahead — 20000 frames in
+     * are 19936 outputs into a 16384-frame ring, which fills,
+     * drops the oldest, and both ends wrap to 3552. The
+     * oldest surviving frame is output 3552, value
+     * (3552 % 50) * 100 = 200. */
+    CHECK(dsp_reset(48000.0, false));
     g_audio_head = 0;
     g_audio_tail = 0;
     g_audio_count = 0;
     g_audio_overflow = false;
-    int16_t saw[40000];
+    static int16_t saw[40000];
     for (int i = 0; i < 20000; ++i) {
         saw[i * 2] = (int16_t)((i % 50) * 100);
         saw[i * 2 + 1] = (int16_t)((i % 50) * 100);
@@ -372,14 +525,234 @@ static void test_audio_resample(void) {
     bridge_audio_push(saw, 20000);
     CHECK(g_audio_count == AUDIO_RING_FRAMES);
     CHECK(g_audio_overflow == true);
-    CHECK(g_audio_head == 3615);
-    CHECK(g_audio_tail == 3615);
-    /* Output k is input k (one per interval, at pos 0), so
-     * the oldest surviving frame is output 3615, whose
-     * value is (3615 % 50) * 100 = 1500. */
-    CHECK(g_audio_ring[g_audio_tail * 2] == 1500);
-    printf("video_test: audio resample ok (ring full %d, head/tail %d)\n",
+    CHECK(g_audio_head == 3552);
+    CHECK(g_audio_tail == 3552);
+    CHECK(g_audio_ring[g_audio_tail * 2] == 200);
+    printf("video_test: dsp discard+wrap ok (ring full %d, head/tail %d)\n",
            g_audio_count, g_audio_head);
+}
+
+static void test_dsp_one_pole_off(void) {
+    /* The bridge answers GET_VARIABLE for all 17 core keys
+     * (the core requires an answer for every key), but the
+     * low-pass entry must stay "disabled": the bridge DSP is
+     * the only filter, never stacked. The Kotlin UI no longer
+     * offers the key at all (alpha.35). */
+    bool found = false;
+    for (size_t i = 0;
+         i < sizeof(kCoreOptionDefaults) / sizeof(kCoreOptionDefaults[0]);
+         ++i) {
+        if (strcmp(kCoreOptionDefaults[i].key,
+                   "mgba_audio_low_pass_filter") == 0) {
+            found = true;
+            CHECK(strcmp(kCoreOptionDefaults[i].value, "disabled") == 0);
+        }
+    }
+    CHECK(found == true);
+}
+
+static void test_dsp_biquad_coeffs(void) {
+    /* RBJ cookbook coefficients, pinned against an
+     * independent Python computation (same formulas, separate
+     * code): if the C++ coefficient code drifts, this fails.
+     * Tolerances are 1e-9 — the formulas are exact, only
+     * floating-point rounding differs. */
+    DspBiquad b;
+    dsp_biquad_lowpass(&b, 10000.0, 1.0 / sqrt(2.0), 48000.0);
+    CHECK(fabs(b.b0 - 0.220194700273) < 1e-9);
+    CHECK(fabs(b.b1 - 0.440389400546) < 1e-9);
+    CHECK(fabs(b.b2 - 0.220194700273) < 1e-9);
+    CHECK(fabs(b.a1 - (-0.307566359792)) < 1e-9);
+    CHECK(fabs(b.a2 - 0.188345160884) < 1e-9);
+    dsp_biquad_lowpass(&b, 6500.0, 1.0 / sqrt(2.0), 48000.0);
+    CHECK(fabs(b.b0 - 0.111206347699) < 1e-9);
+    CHECK(fabs(b.b1 - 0.222412695398) < 1e-9);
+    CHECK(fabs(b.b2 - 0.111206347699) < 1e-9);
+    CHECK(fabs(b.a1 - (-0.860972132069)) < 1e-9);
+    CHECK(fabs(b.a2 - 0.305797522865) < 1e-9);
+    dsp_biquad_peaking(&b, 300.0, 0.7, -2.0, 48000.0);
+    CHECK(fabs(b.b0 - 0.993726056109) < 1e-9);
+    CHECK(fabs(b.b1 - (-1.937495821300)) < 1e-9);
+    CHECK(fabs(b.b2 - 0.945264656761) < 1e-9);
+    CHECK(fabs(b.a1 - (-1.937495821300)) < 1e-9);
+    CHECK(fabs(b.a2 - 0.938990712870) < 1e-9);
+    printf("video_test: dsp biquad coeffs ok\n");
+}
+
+/* The host spectral proof (alpha.35): the record the 10 kHz
+ * decision rests on. Every measurement is a tone through the
+ * real DSP path (dsp_run -> bridge_audio_push), read back
+ * with a Goertzel over a settled 1-second window (200 ms in,
+ * after the filter settles). Amplitudes are linear peak, 1.0
+ * is full scale; dB figures are 20*log10(measured / input).
+ * The proof prints its numbers — a pass with no numbers
+ * printed is a broken proof, not a pass. */
+static void test_dsp_proof(void) {
+    static int16_t in[262144 * 2]; /* 2 s at 131072 Hz */
+    static int16_t out[131072 * 2]; /* >2 s at 48000 Hz */
+    static int16_t old_out[131072 * 2];
+    const double kDb = 20.0 / log(10.0);
+
+    /* (a) Resampler flatness, GBA rate, resampler only: the
+     * passband must be flat to 15 kHz. */
+    const double flat_freqs[] = {1000.0, 5000.0, 10000.0, 15000.0};
+    for (int k = 0; k < 4; ++k) {
+        double f = flat_freqs[k];
+        gen_tone(in, 131072, f, 0.5, 65536.0);
+        int got = dsp_run(65536.0, false, in, 131072, out, 131072);
+        CHECK(got > 90000);
+        double m = goertzel(out + 9600 * 2, 48000, 0, f, 48000.0);
+        double db = kDb * log(m / 0.5);
+        printf("video_test: dsp proof flatness %.0f Hz: %+.2f dB\n", f, db);
+        CHECK(fabs(db) < 0.2);
+    }
+
+    /* (b) Fold-back. A 20 kHz tone at the GBA rate: through
+     * the old lerp its 45.5 kHz image aliases to 2.5 kHz —
+     * the control must show it loud. Through the new FIR
+     * the 2.5 kHz spur must be below -60 dBFS and the 20 kHz
+     * fundamental intact. A 30 kHz tone must not alias to
+     * 18 kHz above -60 dBFS either. */
+    gen_tone(in, 131072, 20000.0, 0.5, 65536.0);
+    int old_got = old_lerp_run(65536.0, in, 131072, old_out, 131072);
+    CHECK(old_got > 90000);
+    double old_spur = goertzel(old_out + 9600 * 2, 48000, 0, 2464.0, 48000.0);
+    double old_spur_db = kDb * log(old_spur / 0.5);
+    printf("video_test: dsp proof OLD lerp 20 kHz spur at 2464 Hz: %.1f dBFS\n",
+           old_spur_db);
+    CHECK(old_spur_db > -40.0); /* the control sees fold-back */
+    int got = dsp_run(65536.0, false, in, 131072, out, 131072);
+    CHECK(got > 90000);
+    double spur = goertzel(out + 9600 * 2, 48000, 0, 2464.0, 48000.0);
+    double spur_db = kDb * log(spur / 0.5);
+    double fund = goertzel(out + 9600 * 2, 48000, 0, 20000.0, 48000.0);
+    double fund_db = kDb * log(fund / 0.5);
+    printf("video_test: dsp proof NEW 20 kHz spur at 2464 Hz: %.1f dBFS, "
+           "fundamental %+.2f dB\n", spur_db, fund_db);
+    CHECK(spur_db < -60.0);
+    CHECK(fabs(fund_db) < 0.5);
+    gen_tone(in, 131072, 30000.0, 0.5, 65536.0);
+    old_got = old_lerp_run(65536.0, in, 131072, old_out, 131072);
+    double old_alias = goertzel(old_out + 9600 * 2, 48000, 0, 18000.0, 48000.0);
+    printf("video_test: dsp proof OLD lerp 30 kHz alias at 18 kHz: %.1f dBFS\n",
+           kDb * log(old_alias / 0.5));
+    CHECK(kDb * log(old_alias / 0.5) > -40.0);
+    got = dsp_run(65536.0, false, in, 131072, out, 131072);
+    double alias = goertzel(out + 9600 * 2, 48000, 0, 18000.0, 48000.0);
+    double alias_db = kDb * log(alias / 0.5);
+    printf("video_test: dsp proof NEW 30 kHz alias at 18 kHz: %.1f dBFS\n",
+           alias_db);
+    CHECK(alias_db < -60.0);
+
+    /* (b2) Same checks at the GB rate (131072 Hz in): the
+     * table is a different ratio (375/1024), so the rate
+     * path gets its own measurement — flat at 1 kHz and
+     * 10 kHz, and a 30 kHz tone must not alias to 18 kHz. */
+    const double gb_freqs[] = {1000.0, 10000.0};
+    for (int k = 0; k < 2; ++k) {
+        double f = gb_freqs[k];
+        gen_tone(in, 262144, f, 0.5, 131072.0);
+        got = dsp_run(131072.0, false, in, 262144, out, 131072);
+        CHECK(got > 90000);
+        double m = goertzel(out + 9600 * 2, 48000, 0, f, 48000.0);
+        double db = kDb * log(m / 0.5);
+        printf("video_test: dsp proof GB rate flatness %.0f Hz: %+.2f dB\n",
+               f, db);
+        CHECK(fabs(db) < 0.2);
+    }
+    gen_tone(in, 262144, 30000.0, 0.5, 131072.0);
+    got = dsp_run(131072.0, false, in, 262144, out, 131072);
+    alias = goertzel(out + 9600 * 2, 48000, 0, 18000.0, 48000.0);
+    alias_db = kDb * log(alias / 0.5);
+    printf("video_test: dsp proof GB rate 30 kHz alias at 18 kHz: %.1f dBFS\n",
+           alias_db);
+    CHECK(alias_db < -60.0);
+
+    /* (c) Biquad response, full GBA chain, at -20 dBFS (the
+     * limiter is transparent there, so the measurement reads
+     * the two biquads). Tones against the analytic RBJ
+     * response for the 10 kHz lowpass and the -2 dB peaking
+     * section combined. */
+    DspBiquad lp, pk;
+    dsp_biquad_lowpass(&lp, 10000.0, 1.0 / sqrt(2.0), 48000.0);
+    dsp_biquad_peaking(&pk, 300.0, 0.7, -2.0, 48000.0);
+    const double chain_freqs[] = {1000.0, 5000.0, 8000.0, 10000.0, 12000.0,
+                                  15000.0};
+    for (int k = 0; k < 6; ++k) {
+        double f = chain_freqs[k];
+        gen_tone(in, 131072, f, 0.1, 65536.0);
+        got = dsp_run(65536.0, true, in, 131072, out, 131072);
+        double m = goertzel(out + 9600 * 2, 48000, 0, f, 48000.0);
+        double want = biquad_gain(lp.b0, lp.b1, lp.b2, lp.a1, lp.a2, f,
+                                  48000.0) *
+                      biquad_gain(pk.b0, pk.b1, pk.b2, pk.a1, pk.a2, f,
+                                  48000.0);
+        double db = kDb * log(m / (0.1 * want));
+        printf("video_test: dsp proof GBA chain %.0f Hz: %+.2f dB vs RBJ\n",
+               f, db);
+        CHECK(fabs(db) < 0.5);
+    }
+
+    /* The 10 kHz vs 6.5 kHz comparison (analytic, from the
+     * pinned coefficients): 10 kHz keeps materially more
+     * top end — brighter — with identical (absent) spurs
+     * from (b), so 10 kHz ships and 6.5 kHz is the fallback. */
+    DspBiquad lp65;
+    dsp_biquad_lowpass(&lp65, 6500.0, 1.0 / sqrt(2.0), 48000.0);
+    double g10_15 = biquad_gain(lp.b0, lp.b1, lp.b2, lp.a1, lp.a2, 15000.0,
+                                48000.0);
+    double g65_15 = biquad_gain(lp65.b0, lp65.b1, lp65.b2, lp65.a1, lp65.a2,
+                                15000.0, 48000.0);
+    double g10_8 = biquad_gain(lp.b0, lp.b1, lp.b2, lp.a1, lp.a2, 8000.0,
+                               48000.0);
+    double g65_8 = biquad_gain(lp65.b0, lp65.b1, lp65.b2, lp65.a1, lp65.a2,
+                               8000.0, 48000.0);
+    printf("video_test: dsp proof 10k vs 6.5k: 8 kHz %+.2f vs %+.2f dB, "
+           "15 kHz %+.2f vs %+.2f dB\n",
+           kDb * log(g10_8), kDb * log(g65_8), kDb * log(g10_15),
+           kDb * log(g65_15));
+    CHECK(kDb * log(g10_15 / g65_15) > 5.0);
+
+    /* (d) De-mud: 300 Hz at -2 dB, 1 kHz near 0 dB — same
+     * full-chain measurement, analytic reference. */
+    const double demud_freqs[] = {300.0, 1000.0};
+    for (int k = 0; k < 2; ++k) {
+        double f = demud_freqs[k];
+        gen_tone(in, 131072, f, 0.1, 65536.0);
+        got = dsp_run(65536.0, true, in, 131072, out, 131072);
+        double m = goertzel(out + 9600 * 2, 48000, 0, f, 48000.0);
+        double want = biquad_gain(lp.b0, lp.b1, lp.b2, lp.a1, lp.a2, f,
+                                  48000.0) *
+                      biquad_gain(pk.b0, pk.b1, pk.b2, pk.a1, pk.a2, f,
+                                  48000.0);
+        double db = kDb * log(m / (0.1 * want));
+        printf("video_test: dsp proof de-mud %.0f Hz: %+.2f dB vs RBJ "
+               "(want -2 dB at 300 Hz)\n", f, db);
+        CHECK(fabs(db) < 0.5);
+    }
+
+    /* (e) Limiter. Transparent at -20 dBFS: a 1 kHz tone
+     * through the full chain reads the analytic response
+     * (already proven in (c)/(d) — here the point is the
+     * level, not the shape). Ceiling: a full-scale 1 kHz
+     * tone peaks at <= -1 dBFS and never touches the rails. */
+    gen_tone(in, 131072, 1000.0, 1.0, 65536.0);
+    got = dsp_run(65536.0, true, in, 131072, out, 131072);
+    double peak = 0.0;
+    int rails = 0;
+    for (int i = 9600; i < 9600 + 48000 && i < got; ++i) {
+        double v = fabs((double)out[i * 2] / 32768.0);
+        if (v > peak)
+            peak = v;
+        if (out[i * 2] == 32767 || out[i * 2] == -32768)
+            ++rails;
+    }
+    printf("video_test: dsp proof limiter ceiling: peak %.4f (%.2f dBFS), "
+           "rail samples %d\n", peak, kDb * log(peak), rails);
+    CHECK(peak <= 0.8913);
+    CHECK(peak >= 0.65);
+    CHECK(rails == 0);
+    printf("video_test: dsp proof ok\n");
 }
 
 int main(void) {
@@ -401,7 +774,11 @@ int main(void) {
     test_oversize_still_drops();
     test_null_and_zero();
     test_dirty_detection();
-    test_audio_resample();
+    test_dsp_resample_ramp();
+    test_dsp_discard_and_wrap();
+    test_dsp_one_pole_off();
+    test_dsp_biquad_coeffs();
+    test_dsp_proof();
 
     free(g_frame);
     g_frame = NULL;
