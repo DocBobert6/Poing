@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -107,7 +108,9 @@ private fun CoverTile(game: LibraryGame, bitmap: Bitmap?, size: Dp) {
  * opens the hold menu (Rename). The title shown is
  * [displayName] — the resolved name, not the ROM header title
  * — and defaults to the header title for callers that do not
- * resolve it.
+ * resolve it. Alpha.42 — the tile + title sit on the game's
+ * blurred wash when there is art (see CoverWash.kt); the
+ * action buttons stay on the black surface, outside the wash.
  */
 @Composable
 fun GameRow(
@@ -133,12 +136,21 @@ fun GameRow(
     // Alpha.38 — the hold menu's Rename action; the screen
     // owns the rename dialog.
     onRename: () -> Unit = {},
+    // Alpha.42 — the blurred wash: the effective cover file
+    // (the custom cover wins) the wash is generated from, and
+    // the wash file it is cached in. Either null means no wash
+    // — the row keeps its existing background.
+    coverFile: File? = null,
+    washFile: File? = null,
 ) {
     // Alpha.38 — the hold menu lives in the row (Atomic's
     // shape): long-press opens it, Rename hands off to the
     // screen's dialog. The menu holds only Rename: Cover /
     // Saves / Remove stay as the inline links.
     var menuExpanded by remember { mutableStateOf(false) }
+    // Alpha.42 — the wash, resolved from the cover (null while
+    // there is no art, or while it is still generating).
+    val wash = rememberCoverWash(coverBitmap, coverFile, washFile)
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -148,30 +160,51 @@ fun GameRow(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverTile(game, coverBitmap, 56.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(displayName, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    game.system.label + " · " + game.sourceName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (playtimeSeconds > 0) {
-                    // A numeric readout with letters — DSEG14, like the
-                    // save-state times (DSEG7 has no letters for "h"/"m").
+            // Alpha.42 — the wash zone: the tile + title sit on
+            // the wash when there is art. It is the weight-1f
+            // part of the row, so the wash band ends at the
+            // action buttons — the buttons stay on the black
+            // surface outside it (purple text on a wash is
+            // unreadable; see CoverWash.kt).
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (wash != null) {
+                            Modifier.paint(wash, contentScale = ContentScale.Crop)
+                                .testTag("game-row-wash")
+                        } else {
+                            Modifier
+                        },
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverTile(game, coverBitmap, 56.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(displayName, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Played ${formatPlaytime(playtimeSeconds)}",
-                        style = segmentTextStyle14(),
+                        game.system.label + " · " + game.sourceName,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                if (raProgress != null && raProgress.total > 0) {
-                    Text(
-                        "Achievements ${raProgress.unlocked}/${raProgress.total}",
-                        style = segmentTextStyle14(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (playtimeSeconds > 0) {
+                        // A numeric readout with letters — DSEG14, like the
+                        // save-state times (DSEG7 has no letters for "h"/"m").
+                        Text(
+                            "Played ${formatPlaytime(playtimeSeconds)}",
+                            style = segmentTextStyle14(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (raProgress != null && raProgress.total > 0) {
+                        Text(
+                            "Achievements ${raProgress.unlocked}/${raProgress.total}",
+                            style = segmentTextStyle14(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             TextButton(
@@ -209,7 +242,10 @@ fun GameRow(
  * and Remove actions as the row. Tap the cell to play; Remove
  * asks first, exactly as in the list. Long-press opens the
  * hold menu (Rename), as in the row. The title shown is
- * [displayName], resolved by the screen.
+ * [displayName], resolved by the screen. Alpha.42 — the tile +
+ * title sit on the game's blurred wash when there is art (see
+ * CoverWash.kt); the action links stay on the black surface
+ * below it.
  */
 @Composable
 fun GameGridCell(
@@ -227,9 +263,14 @@ fun GameGridCell(
     displayName: String = game.title,
     // Alpha.38 — the hold menu's Rename action, as in the row.
     onRename: () -> Unit = {},
+    // Alpha.42 — the blurred wash, as in the row.
+    coverFile: File? = null,
+    washFile: File? = null,
 ) {
     // Alpha.38 — the hold menu lives in the cell, as in the row.
     var menuExpanded by remember { mutableStateOf(false) }
+    // Alpha.42 — the wash, resolved from the cover.
+    val wash = rememberCoverWash(coverBitmap, coverFile, washFile)
     Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -239,37 +280,55 @@ fun GameGridCell(
                 .padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CoverTile(game, coverBitmap, 120.dp)
-            Spacer(Modifier.size(8.dp))
-            Text(
-                displayName,
-                style = MaterialTheme.typography.titleMedium,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        Text(
-            game.system.label + " · " + game.sourceName,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (playtimeSeconds > 0) {
-            Text(
-                "Played ${formatPlaytime(playtimeSeconds)}",
-                style = segmentTextStyle14(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (raProgress != null && raProgress.total > 0) {
-            Text(
-                "Achievements ${raProgress.unlocked}/${raProgress.total}",
-                style = segmentTextStyle14(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+            // Alpha.42 — the wash zone, as in the row: tile +
+            // title on the wash, the action links on black
+            // below it.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (wash != null) {
+                            Modifier.paint(wash, contentScale = ContentScale.Crop)
+                                .testTag("game-grid-wash")
+                        } else {
+                            Modifier
+                        },
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CoverTile(game, coverBitmap, 120.dp)
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    game.system.label + " · " + game.sourceName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (playtimeSeconds > 0) {
+                    Text(
+                        "Played ${formatPlaytime(playtimeSeconds)}",
+                        style = segmentTextStyle14(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (raProgress != null && raProgress.total > 0) {
+                    Text(
+                        "Achievements ${raProgress.unlocked}/${raProgress.total}",
+                        style = segmentTextStyle14(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         // Alpha.30 (audit 2) — compact action links: 12sp,
         // one line, no wrap, no minimum width. A TextButton's
         // 64dp minimum width (3 x 64dp) never fit the narrow

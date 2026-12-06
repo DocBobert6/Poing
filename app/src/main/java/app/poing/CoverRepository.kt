@@ -699,9 +699,14 @@ class CoverRepository(
      * Remove the user's cover for a game: the file goes and
      * the tile falls back to fetched art — or the placeholder
      * when the game has none. The fetched file is untouched.
+     * The wash goes too (alpha.42): it was made from the
+     * custom art, and the fetched file is older than it, so
+     * without this the freshness rule would keep showing the
+     * custom art's wash behind the fetched cover.
      */
     fun removeCustomCover(game: LibraryGame) {
         runCatching { customCoverFile(game).delete() }
+        runCatching { coverWashFile(root, game.id).delete() }
         customBitmaps.remove(game.id)
         _customCovers.update { it - game.id }
     }
@@ -909,6 +914,10 @@ class CoverRepository(
                 restored++
             } else {
                 runCatching { file.delete() }
+                // Alpha.42 — a corrupt cover's wash goes with
+                // it: it was made from art that no longer
+                // decodes, and the next fetch regenerates.
+                runCatching { coverWashFile(root, id).delete() }
                 discarded++
             }
         }

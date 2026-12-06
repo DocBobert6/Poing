@@ -1,11 +1,14 @@
 package app.poing
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -13,10 +16,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.io.FileOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -34,6 +41,9 @@ class GameRowTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    @get:Rule
+    val temp = TemporaryFolder()
+
     private fun game() = LibraryGame(
         id = "abc123",
         title = "TETRIS",
@@ -43,6 +53,20 @@ class GameRowTest {
         sha256 = "abc123",
         addedAt = 0L,
     )
+
+    // -- alpha.42: blurred wash -----------------------------------
+
+    private fun writePng(bitmap: Bitmap, file: File) {
+        file.parentFile?.mkdirs()
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+    }
+
+    private fun whiteCover(): Bitmap =
+        Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).also {
+            it.eraseColor(Color.WHITE)
+        }
 
     @Test
     fun rowShowsPlaytimeWhenPlayed() {
@@ -357,5 +381,94 @@ class GameRowTest {
         composeRule.onNodeWithText("Rename").assertIsDisplayed()
         composeRule.onNodeWithText("Rename").performClick()
         assertTrue(renamed)
+    }
+
+    // -- alpha.42: blurred wash -----------------------------------
+
+    @Test
+    fun rowShowsWashZoneWhenCoverPresent() {
+        val bitmap = whiteCover()
+        val coverFile = temp.newFile("cover.png").also { writePng(bitmap, it) }
+        val washFile = coverWashFile(temp.root, "abc123")
+        composeRule.setContent {
+            PoingTheme {
+                GameRow(
+                    game = game(),
+                    coverBitmap = bitmap,
+                    onPlay = {},
+                    onRemove = {},
+                    coverFile = coverFile,
+                    washFile = washFile,
+                )
+            }
+        }
+        // The wash generates on IO in a LaunchedEffect — wait
+        // for the zone tag to appear, then the file is there too.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithTag("game-row-wash")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("game-row-wash").assertIsDisplayed()
+        assertTrue("the wash file must be generated", washFile.isFile)
+        // The title still reads on the wash, and the buttons
+        // are still there — the wash is behind the title, not
+        // over it.
+        composeRule.onNodeWithText("TETRIS").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove").assertIsDisplayed()
+    }
+
+    @Test
+    fun rowShowsNoWashZoneWithoutCover() {
+        composeRule.setContent {
+            PoingTheme {
+                GameRow(
+                    game = game(),
+                    coverBitmap = null,
+                    onPlay = {},
+                    onRemove = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("game-row-wash").assertDoesNotExist()
+    }
+
+    @Test
+    fun gridCellShowsWashZoneWhenCoverPresent() {
+        val bitmap = whiteCover()
+        val coverFile = temp.newFile("cover.png").also { writePng(bitmap, it) }
+        val washFile = coverWashFile(temp.root, "abc123")
+        composeRule.setContent {
+            PoingTheme {
+                GameGridCell(
+                    game = game(),
+                    coverBitmap = bitmap,
+                    onPlay = {},
+                    onRemove = {},
+                    coverFile = coverFile,
+                    washFile = washFile,
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithTag("game-grid-wash")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("game-grid-wash").assertIsDisplayed()
+        assertTrue("the wash file must be generated", washFile.isFile)
+    }
+
+    @Test
+    fun gridCellShowsNoWashZoneWithoutCover() {
+        composeRule.setContent {
+            PoingTheme {
+                GameGridCell(
+                    game = game(),
+                    coverBitmap = null,
+                    onPlay = {},
+                    onRemove = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("game-grid-wash").assertDoesNotExist()
     }
 }

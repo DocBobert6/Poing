@@ -163,8 +163,11 @@ class LibraryStore(private val root: File) {
     /**
      * Remove a game: deletes the stored copy and everything that
      * belongs to it — the battery save and any later save states in
-     * filesDir/saves/, the cached cover, the cheat file in
-     * filesDir/cheats/ — then drops the index row.
+     * filesDir/saves/, the cached cover, the blurred wash
+     * (alpha.42 — it was made from this game's cover, and a later
+     * re-import must generate a fresh one, never inherit the old
+     * wash), the cheat file in filesDir/cheats/ — then drops the
+     * index row.
      */
     fun remove(game: LibraryGame) {
         File(gamesDir, game.fileName).delete()
@@ -175,6 +178,7 @@ class LibraryStore(private val root: File) {
         coversDir.listFiles()?.forEach { f ->
             if (f.nameWithoutExtension == game.id) f.delete()
         }
+        coverWashFile(root, game.id).delete()
         File(cheatsDir, "$base.txt").delete()
         saveIndex(list().filter { it.id != game.id })
     }

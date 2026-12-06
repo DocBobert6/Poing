@@ -88,10 +88,16 @@ class LibraryStoreTest {
         saves.resolve("${game.id}.sav").writeText("save")
         val covers = temp.root.resolve("covers").apply { mkdirs() }
         covers.resolve("${game.id}.png").writeText("png")
+        // Alpha.42 — fake a blurred wash for this game too.
+        val wash = coverWashFile(temp.root, game.id).apply {
+            parentFile?.mkdirs()
+            writeText("wash")
+        }
         store.remove(game)
         assertFalse(store.gameFile(game).exists())
         assertFalse(saves.resolve("${game.id}.sav").exists())
         assertFalse(covers.resolve("${game.id}.png").exists())
+        assertFalse("the wash goes with the game", wash.exists())
         assertEquals(0, store.list().size)
     }
 

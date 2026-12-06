@@ -537,6 +537,15 @@ fun LibraryScreen(
                             renameText = displayNameFor(game)
                             renameGame = game
                         },
+                        // Alpha.42 — the wash: the effective cover
+                        // file (the custom cover wins) and the
+                        // wash file it is cached in.
+                        coverFile = if (game.id in customCovers) {
+                            repository.customCoverFile(game)
+                        } else {
+                            repository.coverFile(game)
+                        },
+                        washFile = coverWashFile(context.filesDir, game.id),
                     )
                 }
             } else {
@@ -556,6 +565,13 @@ fun LibraryScreen(
                             renameText = displayNameFor(game)
                             renameGame = game
                         },
+                        // Alpha.42 — the wash, as in the row.
+                        coverFile = if (game.id in customCovers) {
+                            repository.customCoverFile(game)
+                        } else {
+                            repository.coverFile(game)
+                        },
+                        washFile = coverWashFile(context.filesDir, game.id),
                     )
                 }
             }
