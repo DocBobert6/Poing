@@ -1,20 +1,19 @@
-# Poing! v0.1.0-alpha.39 — Atomic save writes + 64 MB import cap
+# Poing! v0.1.0-alpha.40 — Manual cover-index refresh
 
-The thirty-ninth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
+The fortieth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
 
-**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.38, so it installs straight over alpha.38 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
+**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.39, so it installs straight over alpha.39 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
 
 ## Download
 
-The signed APK is attached to this release: `poing-v0.1.0-alpha.39.apk` (size + SHA-256 in the Build section below).
+The signed APK is attached to this release: `poing-v0.1.0-alpha.40.apk` (size + SHA-256 in the Build section below).
 
-## What changed in alpha.39
+## What changed in alpha.40
 
-Two small pieces of data safety, nothing you have to learn or turn on.
+One small wiring job, nothing you have to learn or turn on.
 
-- **Saves are written atomically now.** Battery saves, save states, and the RetroAchievements sidecar all go through a temp-file + rename write, so if the app is killed mid-write the old file stays intact — never a torn save. A failed write reports failure instead of leaving a half-written file or a stale temp behind.
-- **Imports are capped at 64 MB.** A file over the cap is refused with a plain message — "File too large — over the 64 MB import limit." — instead of being loaded whole into memory. The cap covers the file itself and the ROM inside a .zip, so a small zip holding a huge uncompressed ROM is refused too. Every commercial GB / GBC / GBA game is at most 32 MB, so the cap is twice the largest real game. Folder imports count over-large files separately in the summary.
-- **Nothing else changes.** Library names + Rename, audio, display, RetroAchievements, and controls are exactly as alpha.38 left them.
+- **Refresh cover art index, in Settings → Library.** The cover indexes can now be re-downloaded by hand: tap Refresh and all three systems' indexes reload, and any game with no cover is re-checked against the new index. The button says Refreshing while it runs, and a plain result appears underneath when it returns — "Finished — re-checked N games", or "Finished — nothing to re-check" when there was nothing to re-check. Covers appear as they download. This wires up a refresh function that already existed in the app but had no button anywhere.
+- **Nothing else changes.** Library names + Rename, atomic save writes, the 64 MB import cap, audio, display, RetroAchievements, and controls are exactly as alpha.39 left them.
 
 ## What is in it
 

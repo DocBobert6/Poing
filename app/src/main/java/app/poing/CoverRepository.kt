@@ -637,6 +637,25 @@ class CoverRepository(
     }
 
     /**
+     * Alpha.40 — refresh every system's index (the Settings row):
+     * the per-system [refreshIndex] for GB, GBC and GBA in turn.
+     * Returns how many games were re-queued (NoMatch or Failed)
+     * across the three systems — the cheap count the row reports.
+     * The re-downloads themselves run in the pipelines afterwards.
+     */
+    suspend fun refreshAllIndexes(): Int {
+        var requeued = 0
+        for (system in GameSystem.entries) {
+            requeued += _covers.value.count { (id, state) ->
+                knownGames[id]?.system == system &&
+                    (state is CoverState.NoMatch || state is CoverState.Failed)
+            }
+            refreshIndex(system)
+        }
+        return requeued
+    }
+
+    /**
      * Set the user's own cover for a game (alpha.9): the
      * picked image is decoded in memory — downsampled to
      * 512px on a side, the same gate as fetched art — and

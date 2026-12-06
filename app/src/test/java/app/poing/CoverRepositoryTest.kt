@@ -651,6 +651,36 @@ class CoverRepositoryTest {
     }
 
     @Test
+    fun refreshAllIndexesRequeuesNoMatchAndFailedAcrossSystems() = runBlocking {
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            if (url.contains("git/trees")) {
+                treeHttpResult(url)
+            } else {
+                HttpFetchResult.httpFailure(404)
+            }
+        }
+        val r = repo(httpGet)
+        val unknownGb = game("gb9", "ZZZ UNKNOWN", "zzz.gb", GameSystem.GB)
+        val tetris = game("gb1", "TETRIS", "tetris.gb", GameSystem.GB)
+        val unknownGbc = game("gbc9", "YYY UNKNOWN", "yyy.gbc", GameSystem.GBC)
+        r.setGames(listOf(unknownGb, tetris, unknownGbc))
+        r.setGate(CoverArtGate.OPEN)
+        assertTrue(r.awaitIdle())
+        // The unknown titles miss the index; the known one
+        // matches it but its art 404s.
+        assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gb9"])
+        assertEquals(CoverState.Failed("HTTP 404"), r.covers.value["gb1"])
+        assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gbc9"])
+        // All three re-queue — and re-match to the same states.
+        assertEquals(3, r.refreshAllIndexes())
+        assertTrue(r.awaitIdle())
+        assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gb9"])
+        assertEquals(CoverState.Failed("HTTP 404"), r.covers.value["gb1"])
+        assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gbc9"])
+        r.close()
+    }
+
+    @Test
     fun cachedIndexSurvivesANewRepositoryWithNoNetwork() = runBlocking {
         val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
             if (url.contains("git/trees")) treeHttpResult(url)

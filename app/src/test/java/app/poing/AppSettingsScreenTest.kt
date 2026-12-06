@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1204,5 +1205,52 @@ class AppSettingsScreenTest {
         }
         composeRule.onAllNodesWithTag("ra-unlock-screenshot").assertCountEquals(0)
         composeRule.onAllNodesWithText("Screenshot on unlock").assertCountEquals(0)
+    }
+
+    // Alpha.40 — the manual cover-index refresh row: hidden
+    // without a repository, and with one it refreshes and
+    // reports the plain result.
+
+    @Test
+    fun refreshCoverIndexRowHiddenWithoutARepository() {
+        composeRule.setContent {
+            PoingTheme {
+                AppSettingsScreen(store = store(), onCoreOptions = {}, onBack = {})
+            }
+        }
+        composeRule.onAllNodesWithTag("refresh-cover-index-button").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Refresh cover art index").assertCountEquals(0)
+    }
+
+    @Test
+    fun refreshCoverIndexRowRefreshesAndReports() {
+        val repo = CoverRepository(temp.root)
+        // The startup scan runs on an IO thread; join it here
+        // so the tap's refresh has nothing to wait on.
+        runBlocking { assertTrue(repo.awaitIdle()) }
+        composeRule.setContent {
+            PoingTheme {
+                AppSettingsScreen(
+                    store = store(),
+                    coverRepository = repo,
+                    onCoreOptions = {},
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("settings-list")
+            .performScrollToNode(hasTestTag("refresh-cover-index-button"))
+        composeRule.onNodeWithTag("refresh-cover-index-button").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            try {
+                composeRule.onNodeWithText("Finished — nothing to re-check.")
+                    .assertExists()
+                true
+            } catch (_: AssertionError) {
+                false
+            }
+        }
+        composeRule.onNodeWithTag("refresh-cover-index-result").assertIsDisplayed()
+        repo.close()
     }
 }

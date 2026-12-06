@@ -88,6 +88,10 @@ fun AppSettingsScreen(
     // Alpha.23 — the RA session store for the web API key row.
     // Null (tests) hides the row, same pattern as optionsStore.
     sessionStore: RaSessionStore? = null,
+    // Alpha.40 — the app-scoped cover repository, for the
+    // manual cover-index refresh row. Null (tests) hides the
+    // row, same pattern as optionsStore.
+    coverRepository: CoverRepository? = null,
     onBack: () -> Unit,
 ) {
     var ffControl by remember { mutableStateOf(store.ffControlVisible()) }
@@ -172,6 +176,11 @@ fun AppSettingsScreen(
     // form, never the full key).
     var apiKeyDraft by remember { mutableStateOf("") }
     var apiKeyStored by remember { mutableStateOf(sessionStore?.apiKey().orEmpty()) }
+    // Alpha.40 — the manual cover-index refresh: whether a
+    // refresh is running, and the plain result once it returns
+    // (how many games were re-checked, or that it failed).
+    var coverRefreshing by remember { mutableStateOf(false) }
+    var coverRefreshResult by remember { mutableStateOf<String?>(null) }
     // Alpha.34 — the unlock-screenshot toggle, read from the
     // session store like the API key: a settings reset never
     // touches it.
@@ -911,6 +920,67 @@ fun AppSettingsScreen(
                         },
                         modifier = Modifier.testTag("cover-art-mobile-data-switch"),
                     )
+                }
+            }
+            // Alpha.40 — the manual cover-index refresh (audit
+            // A8/B-P4: the dead CoverRepository.refreshIndex(),
+            // wired at last). One row, all three systems: it
+            // re-downloads the cover indexes and re-checks any
+            // game with no cover. The button says Refreshing
+            // while it runs (a second tap is ignored) and the
+            // plain result appears underneath when it returns.
+            // Null repository (tests) hides the row.
+            if (coverRepository != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Refresh cover art index",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                "Re-downloads the cover art indexes for all three systems and re-checks any game with no cover. Covers appear as they download.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (coverRefreshResult != null) {
+                                Text(
+                                    coverRefreshResult!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("refresh-cover-index-result"),
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (coverRefreshing) return@Button
+                                coverRefreshing = true
+                                coverRefreshResult = null
+                                scope.launch {
+                                    val rechecked = runCatching {
+                                        coverRepository.refreshAllIndexes()
+                                    }.getOrElse { -1 }
+                                    coverRefreshing = false
+                                    coverRefreshResult = when {
+                                        rechecked < 0 -> "Refresh failed — try again."
+                                        rechecked == 0 -> "Finished — nothing to re-check."
+                                        rechecked == 1 -> "Finished — re-checked 1 game."
+                                        else -> "Finished — re-checked $rechecked games."
+                                    }
+                                }
+                            },
+                            enabled = !coverRefreshing,
+                            modifier = Modifier.testTag("refresh-cover-index-button"),
+                        ) {
+                            Text(if (coverRefreshing) "Refreshing…" else "Refresh")
+                        }
+                    }
                 }
             }
             // Task 6 (2026-11-14) — the hidden Developer
