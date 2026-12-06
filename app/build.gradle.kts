@@ -12,8 +12,8 @@ android {
         applicationId = "app.poing"
         minSdk = 24
         targetSdk = 36
-        versionCode = 43
-        versionName = "0.1.0-alpha.42"
+        versionCode = 44
+        versionName = "0.1.0-alpha.43"
     }
 
     // Signed alpha (Step 4, 2026-11-15): the release keystore is
