@@ -1092,7 +1092,7 @@ class CoverRepository(
         runCatching {
             val tmp = File(root, "art-index-${system.name.lowercase()}.txt.tmp")
             tmp.writeText(names.joinToString("\n") + "\n")
-            if (!tmp.renameTo(file)) tmp.delete()
+            if (!tmp.renameTo(indexFile(system))) tmp.delete()
         }
         val loaded = Thumbnails.normalizeIndex(names)
         return IndexLoadResult.Loaded(loaded, fromCache = false)
