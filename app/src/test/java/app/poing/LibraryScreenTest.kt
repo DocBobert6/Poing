@@ -42,18 +42,18 @@ class LibraryScreenTest {
     private fun seedGame() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = LibraryStore(context.filesDir)
-        store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")
+        store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "TETRIS.gb")
         composeRule.activityRule.scenario.recreate()
     }
 
     private fun seedTwoGames() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = LibraryStore(context.filesDir)
-        store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")
+        store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "TETRIS.gb")
         // "POKEMON" — the GBC header title field holds 10 bytes in
         // the fake header (11 on a real cart), so a longer title
         // would be truncated and the row would never show it.
-        store.addRom(GameSystemTest.fakeGbHeader(0x80, "POKEMON"), "pokemon.gbc")
+        store.addRom(GameSystemTest.fakeGbHeader(0x80, "POKEMON"), "POKEMON.gbc")
         composeRule.activityRule.scenario.recreate()
     }
 

@@ -271,7 +271,7 @@ class CustomCoverTest {
     private fun seedGame(title: String = "TETRIS") {
         val context = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(context.filesDir)
-            .addRom(GameSystemTest.fakeGbHeader(0x00, title), "${title.lowercase()}.gb")
+            .addRom(GameSystemTest.fakeGbHeader(0x00, title), "$title.gb")
     }
 
     private fun seededGame(): LibraryGame {

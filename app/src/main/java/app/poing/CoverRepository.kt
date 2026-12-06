@@ -814,8 +814,14 @@ class CoverRepository(
     private suspend fun publishTitlesFromDiskCache() {
         val systems = knownGames.values.map { it.system }.toSet()
         for (system in systems) {
+            // Read-only here: never write into indexCache —
+            // ensureIndex treats a populated indexCache as
+            // "already loaded" and returns without publishing
+            // IndexState.Ready, so pre-warming it would hide
+            // the index state (and its fromCache flag) from
+            // the UI. The small file is re-read each time.
             val index = indexCache[system] ?: withContext(Dispatchers.IO) {
-                loadCachedIndex(system)?.also { indexCache[system] = it }
+                loadCachedIndex(system)
             } ?: continue
             for (game in knownGames.values.filter { it.system == system }) {
                 if (_coverTitles.value.containsKey(game.id)) continue

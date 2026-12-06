@@ -91,7 +91,7 @@ class LibraryCoverFetchTest {
     private fun seedGame() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         LibraryStore(context.filesDir)
-            .addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")
+            .addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "TETRIS.gb")
     }
 
     /** Wi-Fi appears: the shadow network becomes the active one, unmetered. */
