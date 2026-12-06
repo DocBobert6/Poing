@@ -63,7 +63,9 @@ class LibraryScreenTest {
         // Phase 5 — recreation re-shows the boot splash (~1s).
         composeRule.waitForText("TETRIS")
         composeRule.onNodeWithText("TETRIS").assertIsDisplayed()
-        composeRule.onNodeWithText("GB · tetris.gb").assertIsDisplayed()
+        // Alpha.38 — the seed filename is "TETRIS.gb" now, so
+        // the stem (and the second line) is "TETRIS.gb".
+        composeRule.onNodeWithText("GB · TETRIS.gb").assertIsDisplayed()
     }
 
     /**
@@ -207,7 +209,7 @@ class LibraryScreenTest {
         composeRule.onAllNodesWithTag("game-grid-cell").assertCountEquals(1)
         composeRule.onAllNodesWithTag("game-row").assertCountEquals(0)
         composeRule.onNodeWithText("TETRIS").assertIsDisplayed()
-        composeRule.onNodeWithText("GB · tetris.gb").assertIsDisplayed()
+        composeRule.onNodeWithText("GB · TETRIS.gb").assertIsDisplayed()
         composeRule.onNodeWithTag("view-list").performClick()
         composeRule.onAllNodesWithTag("game-row").assertCountEquals(1)
         composeRule.onAllNodesWithTag("game-grid-cell").assertCountEquals(0)

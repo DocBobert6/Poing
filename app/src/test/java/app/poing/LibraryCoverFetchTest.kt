@@ -179,7 +179,10 @@ class LibraryCoverFetchTest {
                 }
             }
             assertTrue("the network layer must run once Wi-Fi appears", calls.get() >= 1)
-            composeRule.onNodeWithText("TETRIS").assertExists()
+            // Alpha.38 — the cover has landed, so the row
+            // shows the index title it matched ("Tetris
+            // (World)"), not the header title.
+            composeRule.onNodeWithText("Tetris (World)").assertExists()
         } finally {
             repository.close()
         }
@@ -236,7 +239,9 @@ class LibraryCoverFetchTest {
                     repository = repository,
                 )
             }
-            composeRule.waitForText("TETRIS")
+            // Alpha.38 — the GB index is cached, so the cover
+            // lands and the row shows its index title.
+            composeRule.waitForText("Tetris (World)")
             // The GB cover lands (index cached); the GBA
             // pipeline is still awaiting its index. The tile
             // must show the cover now.
@@ -371,7 +376,9 @@ class LibraryCoverFetchTest {
                     )
                 }
             }
-            composeRule.waitForText("TETRIS")
+            // Alpha.38 — the cover is Ready, so the row shows
+            // its index title from the first frame.
+            composeRule.waitForText("Tetris (World)")
             composeRule.waitUntil(timeoutMillis = 10_000) {
                 try {
                     composeRule.onAllNodesWithContentDescription("Cover art for TETRIS")
@@ -389,7 +396,7 @@ class LibraryCoverFetchTest {
             showLibrary.value = false
             composeRule.waitForIdle()
             showLibrary.value = true
-            composeRule.waitForText("TETRIS")
+            composeRule.waitForText("Tetris (World)")
             composeRule.waitForIdle()
             composeRule.onAllNodesWithContentDescription("Cover art for TETRIS")
                 .assertCountEquals(1)
@@ -423,7 +430,9 @@ class LibraryCoverFetchTest {
                     repository = repository,
                 )
             }
-            composeRule.waitForText("TETRIS")
+            // Alpha.38 — the cover lands, so the row shows its
+            // index title, not the header title.
+            composeRule.waitForText("Tetris (World)")
             composeRule.waitUntil(timeoutMillis = 10_000) {
                 try {
                     composeRule.onAllNodesWithContentDescription("Cover art for TETRIS")
@@ -474,7 +483,10 @@ class LibraryCoverFetchTest {
                     repository = repository,
                 )
             }
-            composeRule.waitForText("TETRIS")
+            // Alpha.38 — the match publishes the index title
+            // before the download fails, so the row shows it
+            // even though no cover lands.
+            composeRule.waitForText("Tetris (World)")
             composeRule.waitUntil(timeoutMillis = 10_000) {
                 repository.covers.value.values.any { it is CoverState.Failed }
             }
@@ -519,7 +531,10 @@ class LibraryCoverFetchTest {
                     repository = repository,
                 )
             }
-            composeRule.waitForText("TETRIS")
+            // Alpha.38 — the match publishes the index title
+            // before the art hangs, so the row shows it while
+            // the game is still Loading.
+            composeRule.waitForText("Tetris (World)")
             composeRule.waitUntil(timeoutMillis = 10_000) {
                 repository.covers.value.values.any { it is CoverState.Loading }
             }
