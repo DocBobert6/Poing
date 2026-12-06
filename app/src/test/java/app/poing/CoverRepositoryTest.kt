@@ -1425,7 +1425,7 @@ class CoverRepositoryTest {
         r.setGate(CoverArtGate.OPEN)
         assertTrue(r.awaitIdle())
         assertTrue(r.covers.value["gb1"] is CoverState.Ready)
-        assertEquals("Tetris (World)", r.coverTitles["gb1"])
+        assertEquals("Tetris (World)", r.coverTitles.value["gb1"])
         r.close()
     }
 
@@ -1440,7 +1440,7 @@ class CoverRepositoryTest {
         first.setGames(listOf(g))
         first.setGate(CoverArtGate.OPEN)
         assertTrue(first.awaitIdle())
-        assertEquals("Tetris (World)", first.coverTitles["gb1"])
+        assertEquals("Tetris (World)", first.coverTitles.value["gb1"])
         first.close()
         // A new repository on the same root, with a network
         // layer that must never be called: the disk index
@@ -1454,7 +1454,7 @@ class CoverRepositoryTest {
         second.setGames(listOf(g))
         second.setGate(CoverArtGate.OPEN)
         assertTrue(second.awaitIdle())
-        assertEquals("Tetris (World)", second.coverTitles["gb1"])
+        assertEquals("Tetris (World)", second.coverTitles.value["gb1"])
         assertEquals(0, calls.get())
         second.close()
     }
@@ -1470,7 +1470,7 @@ class CoverRepositoryTest {
         r.setGate(CoverArtGate.OPEN)
         assertTrue(r.awaitIdle())
         assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gb9"])
-        assertNull(r.coverTitles["gb9"])
+        assertNull(r.coverTitles.value["gb9"])
         r.close()
     }
 }
