@@ -118,6 +118,49 @@ class DisplayChainTest {
         )
     }
 
+    /**
+     * Alpha.36 — Poing owns the GBA colour now (the 2026
+     * profile, on every GBA path: Dusk, edge, recon, and
+     * the chain-off plain fold), so the core's own
+     * correction is off for GBA even with a clean chain
+     * and everything else off — a game is never corrected
+     * twice, and the core's 2019 curve never stacks on
+     * top of the 2026 numbers.
+     */
+    @Test
+    fun gbaAlwaysForcesTheCoreCorrectionOff() {
+        val options = mapOf("mgba_color_correction" to "Auto", "mgba_gb_model" to "Autodetect")
+        assertEquals(
+            "OFF",
+            DisplayChain.effectiveCoreOptions(
+                options, DisplayChain.CLEAN, EdgeMode.OFF, ReconMode.OFF, GameSystem.GBA,
+            )["mgba_color_correction"],
+        )
+        // Everything else still passes through untouched.
+        assertEquals(
+            "Autodetect",
+            DisplayChain.effectiveCoreOptions(
+                options, DisplayChain.CLEAN, EdgeMode.OFF, ReconMode.OFF, GameSystem.GBA,
+            )["mgba_gb_model"],
+        )
+    }
+
+    /**
+     * Alpha.36 — GB / GBC keep the old rule: the clean
+     * path has no Poing fold, so the user's core setting
+     * stands there even with everything off.
+     */
+    @Test
+    fun gbcCleanWithEverythingOffStillLeavesTheCoreSettingAlone() {
+        val options = mapOf("mgba_color_correction" to "Auto")
+        assertEquals(
+            options,
+            DisplayChain.effectiveCoreOptions(
+                options, DisplayChain.CLEAN, EdgeMode.OFF, ReconMode.OFF, GameSystem.GBC,
+            ),
+        )
+    }
+
     @Test
     fun everyPaletteInTheCoreListHasAMode() {
         // No palette may crash the mapping: anything the core

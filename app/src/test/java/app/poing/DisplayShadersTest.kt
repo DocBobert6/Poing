@@ -97,13 +97,17 @@ class DisplayShadersTest {
 
     @Test
     fun gammaLutDataIsTheMeasuredRamps() {
-        // The LUTs are SameBoy's measured response ramps
-        // (`Core/display.c`): 32 entries each, one per 5-bit
-        // game value, 0 to 255, strictly increasing. The GBC
-        // row changed in the Prism commit and the GBA row in
-        // the Dusk commit of the 2026-11-13 rebuild
-        // (Pokefan531's ramps were the palest model and
-        // Robert rejected their look).
+        // The LUTs are measured response ramps: row 0 is
+        // SameBoy's CGB ramp (`Core/display.c`), row 1 was
+        // SameBoy's AGB ramp and is now, alpha.36, Pokefan531's
+        // April 2026 Gen 3 re-scan (Robert, 2026-12-05).
+        // 32 entries each, one per 5-bit game value, 0 to
+        // 255, strictly increasing. The GBC row changed in
+        // the Prism commit and the GBA row in the Dusk
+        // commit of the 2026-11-13 rebuild (Pokefan531's
+        // older ramps were the palest model and Robert
+        // rejected their look); the GBA row changed again
+        // in alpha.36, to the new re-scan's numbers.
         val gbc = DisplayShaders.GAMMA_LUT_GBC
         val gba = DisplayShaders.GAMMA_LUT_GBA
         assertEquals(32, gbc.size)
@@ -117,20 +121,20 @@ class DisplayShadersTest {
         // Spot values, pinned so a typo in the table fails
         // loudly: GBC index 9 is 76 (Pokefan531 said 110 —
         // the known reference disagreement, light angle),
-        // GBC index 16 is 161; GBA index 12 is 78
-        // (Pokefan531 said 102), GBA index 19 is 138,
-        // GBA index 20 is 147.
+        // GBC index 16 is 161; GBA index 12 is 102, GBA
+        // index 19 is 184, GBA index 20 is 193 (the old
+        // SameBoy row said 78, 138, 147).
         assertEquals(76, gbc[9])
         assertEquals(161, gbc[16])
-        assertEquals(78, gba[12])
-        assertEquals(138, gba[19])
-        assertEquals(147, gba[20])
+        assertEquals(102, gba[12])
+        assertEquals(184, gba[19])
+        assertEquals(193, gba[20])
         // The texture pixels: row 0 is the GBC ramp, row 1
         // the GBA ramp, 64 values in all.
         val pixels = DisplayShaders.gammaLutPixels()
         assertEquals(64, pixels.size)
         assertEquals(76, pixels[9])
-        assertEquals(78, pixels[32 + 12])
+        assertEquals(102, pixels[32 + 12])
         assertEquals(255, pixels[31])
         assertEquals(255, pixels[63])
     }
@@ -138,32 +142,96 @@ class DisplayShadersTest {
     @Test
     fun colourPassHasTheDuskMode() {
         val src = DisplayShaders.COLOUR_FRAGMENT
-        // Dusk is mode 3, rebuilt 2026-11-13: SameBoy's
-        // measured AGB response ramp (the 32-entry LUT, row 1),
-        // then the mGBA colorspace matrix in linear light
-        // (x0.94) — the same matrix as Prism. The old
-        // Pokefan531 GBA matrix + lum 0.8915 is gone. No
+        // Dusk is mode 3, alpha.36 (Robert, 2026-12-05):
+        // the 2026 colour profile — Pokefan531's April
+        // 2026 Gen 3 re-scan ramp (the 32-entry LUT, row
+        // 1), then the 2026 matrix in linear light
+        // (x0.8915). It replaces SameBoy's AGB ramp + the
+        // mGBA matrix the 2026-11-13 rebuild put here. No
         // power-law gamma, no extra gamma lift, no
-        // saturation mix: the ramp already lifts the shadows.
+        // saturation mix: the ramp already lifts the
+        // shadows. The known look risk is stated in the
+        // shader comment, not hidden: these are
+        // Pokefan531's numbers, whose older set Robert
+        // rejected as washed-out — the re-scan is new
+        // numbers, and his device verdict is the gate.
         assertTrue(src.contains("uMode == 3"))
         assertTrue(src.contains("pow(ramp, vec3(2.2))"))
-        // The mGBA matrix, executed rows, x0.94 — the same
-        // matrix Prism uses.
-        assertTrue(src.contains("0.94 * (0.82 * lin.r + 0.24 * lin.g - 0.06 * lin.b)"))
-        assertTrue(src.contains("0.94 * (0.125 * lin.r + 0.665 * lin.g + 0.21 * lin.b)"))
-        assertTrue(src.contains("0.94 * (0.195 * lin.r + 0.075 * lin.g + 0.73 * lin.b)"))
+        // The 2026 matrix, executed rows, x0.8915 — scoped
+        // to Dusk's own block, because Prism's block still
+        // carries the mGBA matrix and a global check would
+        // read the wrong block.
+        val dusk = src.substringAfter("uMode == 3").substringBefore("gl_FragColor")
+        assertTrue(dusk.contains("0.8915 * (0.8988 * lin.r + 0.2229 * lin.g - 0.1217 * lin.b)"))
+        assertTrue(dusk.contains("0.8915 * (0.1163 * lin.r + 0.6217 * lin.g + 0.2620 * lin.b)"))
+        assertTrue(dusk.contains("0.8915 * (0.1831 * lin.r + 0.2438 * lin.g + 0.5731 * lin.b)"))
         assertTrue(src.contains("pow(max(m, vec3(0.0)), vec3(1.0 / 2.2))"))
         // The output is clamped on both sides.
         assertTrue(src.contains("clamp(col, vec3(0.0), vec3(1.0))"))
-        // The old Pokefan531 GBA matrix + lum is gone.
-        assertFalse(src.contains("0.8915"))
-        assertFalse(src.contains("0.8988 * lin.r"))
-        assertFalse(src.contains("0.1163 * lin.r"))
-        assertFalse(src.contains("0.1831 * lin.r"))
+        // The old SameBoy ramp + mGBA matrix is gone from
+        // Dusk's block.
+        assertFalse(dusk.contains("0.94 * (0.82 * lin.r + 0.24 * lin.g - 0.06 * lin.b)"))
+        assertFalse(dusk.contains("0.94 * (0.125 * lin.r + 0.665 * lin.g + 0.21 * lin.b)"))
+        assertFalse(dusk.contains("0.94 * (0.195 * lin.r + 0.075 * lin.g + 0.73 * lin.b)"))
         assertFalse(src.contains("pow(col, vec3(3.2))"))
         assertFalse(src.contains("pow(col, vec3(0.85))"))
         assertFalse(src.contains("mix(vec3(luma), col, 1.15)"))
         assertFalse(src.contains("0.82 * c.r + 0.125 * c.g + 0.195 * c.b"))
+    }
+
+    @Test
+    fun colour2026NumbersAreTheMeasuredRescan() {
+        // Alpha.36 — the 2026 profile as pure Kotlin
+        // numbers: the lum factor and the matrix rows are
+        // exactly Atomic's CONSTANTS_2026 (ColorProfile.kt),
+        // and the oracle below runs the same maths. The
+        // outputs are computed independently (an
+        // out-of-tree Python port of the same formula), so
+        // a typo in the constants or the ramp fails here
+        // even if the shader text still looks right — and
+        // the old Dusk numbers fail by construction (white
+        // was 30 under the SameBoy ramp + mGBA matrix, not
+        // 29; pure red's green was 12, not 11).
+        assertEquals(0.8915f, DisplayShaders.COLOUR_2026_LUM)
+        assertEquals(0.8988f, DisplayShaders.COLOUR_2026_MATRIX[0][0])
+        assertEquals(0.2229f, DisplayShaders.COLOUR_2026_MATRIX[0][1])
+        assertEquals(-0.1217f, DisplayShaders.COLOUR_2026_MATRIX[0][2])
+        assertEquals(0.1163f, DisplayShaders.COLOUR_2026_MATRIX[1][0])
+        assertEquals(0.6217f, DisplayShaders.COLOUR_2026_MATRIX[1][1])
+        assertEquals(0.2620f, DisplayShaders.COLOUR_2026_MATRIX[1][2])
+        assertEquals(0.1831f, DisplayShaders.COLOUR_2026_MATRIX[2][0])
+        assertEquals(0.2438f, DisplayShaders.COLOUR_2026_MATRIX[2][1])
+        assertEquals(0.5731f, DisplayShaders.COLOUR_2026_MATRIX[2][2])
+        assertEquals(Triple(29, 29, 29), DisplayShaders.correctColour2026(31, 31, 31))
+        assertEquals(Triple(15, 15, 15), DisplayShaders.correctColour2026(16, 16, 16))
+        assertEquals(Triple(28, 11, 14), DisplayShaders.correctColour2026(31, 0, 0))
+        assertEquals(Triple(0, 16, 23), DisplayShaders.correctColour2026(0, 0, 31))
+        assertEquals(Triple(0, 0, 0), DisplayShaders.correctColour2026(0, 0, 0))
+        assertEquals(Triple(7, 7, 7), DisplayShaders.correctColour2026(8, 8, 8))
+    }
+
+    @Test
+    fun plainPassCarriesThe2026FoldForGba() {
+        // Alpha.36 — the chain-off home of the 2026
+        // profile: the plain program folds the same
+        // numbers Dusk runs, behind the uColour2026 flag
+        // the renderer sets only for the direct Bitmap
+        // source on a GBA game. The fold runs first,
+        // before the optics, like the colour pass runs
+        // before the grid pass — and the pool still comes
+        // after the optics.
+        val src = DisplayShaders.PLAIN_FRAGMENT
+        assertTrue(src.contains("uniform sampler2D uGammaLut"))
+        assertTrue(src.contains("uniform float uColour2026"))
+        assertTrue(src.contains("if (uColour2026 > 0.5)"))
+        assertTrue(src.contains("0.8915 * (0.8988 * lin.r + 0.2229 * lin.g - 0.1217 * lin.b)"))
+        assertTrue(src.contains("0.8915 * (0.1163 * lin.r + 0.6217 * lin.g + 0.2620 * lin.b)"))
+        assertTrue(src.contains("0.8915 * (0.1831 * lin.r + 0.2438 * lin.g + 0.5731 * lin.b)"))
+        val fold = src.indexOf("if (uColour2026 > 0.5)")
+        val optics = src.indexOf("col *= uBrightness")
+        assertTrue("the fold should run before the optics", fold >= 0 && optics > fold)
+        val pool = src.indexOf("uWlIntensity * (wlFall")
+        assertTrue("the pool should come after the optics", optics >= 0 && pool > optics)
     }
 
     @Test
@@ -509,6 +577,15 @@ class DisplayShadersTest {
         assertTrue(src.contains("vec3 colourCorrect(vec3 col)"))
         assertTrue(src.contains("if (uMode == 2 || uMode == 3)"))
         assertTrue(src.contains("0.94 * (0.82 * lin.r + 0.24 * lin.g - 0.06 * lin.b)"))
+        assertTrue(src.contains("0.94 * (0.125 * lin.r + 0.665 * lin.g + 0.21 * lin.b)"))
+        assertTrue(src.contains("0.94 * (0.195 * lin.r + 0.075 * lin.g + 0.73 * lin.b)"))
+        // Alpha.36 — mode 3 (Dusk / GBA) splits off inside
+        // the shared branch and takes the 2026 matrix;
+        // mode 2 (Prism / GBC) keeps the mGBA matrix above.
+        assertTrue(src.contains("if (uMode == 2)"))
+        assertTrue(src.contains("0.8915 * (0.8988 * lin.r + 0.2229 * lin.g - 0.1217 * lin.b)"))
+        assertTrue(src.contains("0.8915 * (0.1163 * lin.r + 0.6217 * lin.g + 0.2620 * lin.b)"))
+        assertTrue(src.contains("0.8915 * (0.1831 * lin.r + 0.2438 * lin.g + 0.5731 * lin.b)"))
         assertTrue(src.contains("float checker = step(dDiag, tol)"))
         assertTrue(src.contains("stripeV"))
         assertTrue(src.contains("stripeH"))

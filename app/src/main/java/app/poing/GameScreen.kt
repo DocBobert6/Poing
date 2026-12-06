@@ -501,7 +501,7 @@ fun GameScreen(
             // chain is on, the chain owns the colour (see
             // DisplayChain.effectiveCoreOptions).
             options = DisplayChain.effectiveCoreOptions(
-                optionsStore.all(), displayChain, edgeMode, reconMode,
+                optionsStore.all(), displayChain, edgeMode, reconMode, system,
             ),
             onFrame = { frame ->
                 // Alpha.28 — the first frame the core
@@ -1312,7 +1312,7 @@ fun GameScreen(
                     onValueChanged = {
                         session.applyOptions(
                             DisplayChain.effectiveCoreOptions(
-                                optionsStore.all(), displayChain, edgeMode, reconMode,
+                                optionsStore.all(), displayChain, edgeMode, reconMode, system,
                             ),
                         )
                     },
@@ -1368,7 +1368,7 @@ fun GameScreen(
                             solarLevel = value
                             session.applyOptions(
                                 DisplayChain.effectiveCoreOptions(
-                                    optionsStore.all(), displayChain, edgeMode, reconMode,
+                                    optionsStore.all(), displayChain, edgeMode, reconMode, system,
                                 ),
                             )
                         }

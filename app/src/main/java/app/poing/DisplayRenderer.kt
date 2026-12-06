@@ -97,6 +97,18 @@ class DisplayRenderer : GLSurfaceView.Renderer {
     private var reconSystem: GameSystem = GameSystem.GBC
 
     /**
+     * Alpha.36 — the system the frame belongs to, for the
+     * chain-off plain path: the 2026 colour fold in the
+     * plain program runs for GBA only (drawPlain), never
+     * for the edge pass's blit (drawPlainFromFbo), whose
+     * framebuffer already holds the corrected frame.
+     * Set in setDisplay alongside edgeSystem and
+     * reconSystem, which carry the same value.
+     */
+    @Volatile
+    private var system: GameSystem = GameSystem.GB
+
+    /**
      * The LCD grid over the reconstruction (Robert,
      * 2026-11-14): one toggle for all three systems.
      * Internal, not private, so the wiring test can
@@ -351,6 +363,7 @@ class DisplayRenderer : GLSurfaceView.Renderer {
         this.edgeParams = EdgeSmoothing.edgeParamsFor(system)
         this.reconMode = recon
         this.reconSystem = system
+        this.system = system
         this.reconGrid = reconGrid
     }
 
@@ -1165,8 +1178,13 @@ class DisplayRenderer : GLSurfaceView.Renderer {
         // flows through here (failed edge program, failed
         // framebuffer, chain off or failed), so the record
         // is the truth about the picture, not the request.
+        // Alpha.36 — the chain-off home of the 2026 colour
+        // profile: the direct Bitmap source on a GBA game
+        // gets the fold in the plain program (the LUT must
+        // be bound — without it there is no fold, and the
+        // game stays visible uncorrected, as before).
         lastDrawPath = DrawPath.PLAIN
-        drawPlainSource(frameTextureId, 0f, 0f)
+        drawPlainSource(frameTextureId, 0f, 0f, system == GameSystem.GBA && gammaLutTextureId != 0)
     }
 
     /**
@@ -1180,7 +1198,7 @@ class DisplayRenderer : GLSurfaceView.Renderer {
         drawPlainSource(fboTextureId, 1f, 1f)
     }
 
-    private fun drawPlainSource(textureId: Int, flipV: Float, wlFlip: Float) {
+    private fun drawPlainSource(textureId: Int, flipV: Float, wlFlip: Float, colour2026: Boolean = false) {
         if (plainProgram == 0) return
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, viewW, viewH)
@@ -1188,6 +1206,22 @@ class DisplayRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform1f(uniform(plainProgram, "uFlipV"), flipV)
         GLES20.glUniform1i(uniform(plainProgram, "uTex"), 0)
         GLES20.glUniform1f(uniform(plainProgram, "uWlFlip"), wlFlip)
+        // Alpha.36 — the 2026 fold, only for the direct
+        // Bitmap source on a GBA game (drawPlain): the LUT
+        // on unit 1, row 1, and the flag on. The edge
+        // pass's blit (drawPlainFromFbo) passes false — its
+        // framebuffer already holds the corrected frame, and
+        // a second fold would correct twice. A missing
+        // uniform is a silent no-op, so this is safe even
+        // if a program fails to link.
+        if (colour2026 && gammaLutTextureId != 0) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, gammaLutTextureId)
+            GLES20.glUniform1i(uniform(plainProgram, "uGammaLut"), 1)
+            GLES20.glUniform1f(uniform(plainProgram, "uColour2026"), 1f)
+        } else {
+            GLES20.glUniform1f(uniform(plainProgram, "uColour2026"), 0f)
+        }
         // Alpha.12 — Screen Optics rides on the plain final
         // step too, so edge-without-grid (and plain) get the
         // bright-room boost and dimming like the grid passes.

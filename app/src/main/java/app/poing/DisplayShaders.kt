@@ -163,22 +163,27 @@ object DisplayShaders {
             col = pow(max(m, vec3(0.0)), vec3(1.0 / 2.2));
             col = clamp(col, vec3(0.0), vec3(1.0));
           } else if (uMode == 3) {
-            // Dusk, rebuilt 2026-11-13 (same rebuild as
-            // Prism): SameBoy's measured AGB response ramp
-            // (the 32-entry LUT, row 1), then the mGBA
-            // colorspace matrix in linear light (x0.94) —
-            // the same matrix as Prism: mGBA's GBC/GBA
-            // constants differ only in gamma, which the
-            // ramp replaces. The ramp deepens the shadows
-            // and restores full white where the old measured
-            // ramp lifted them (grey8 59 -> 46, white 242
-            // -> 248); the old Pokefan531 GBA matrix and its
-            // lum factor are gone. No green-mix: the matrix
-            // already carries the channel crosstalk. The
-            // AGB-001 is dark and unlit, and the ramp
-            // already lifts the shadows, so there is no
-            // extra gamma or saturation lift. See the
-            // rebuild record.
+            // Dusk, alpha.36 (Robert, 2026-12-05): the
+            // 2026 colour profile is the GBA default —
+            // Pokefan531's April 2026 Gen 3 re-scan (the
+            // 32-entry measured ramp, LUT row 1) then the
+            // 2026 matrix in linear light (x0.8915). It
+            // replaces SameBoy's AGB ramp + the mGBA 2019
+            // matrix the 2026-11-13 rebuild put here. The
+            // KNOWN LOOK RISK, stated plainly: the 2026
+            // numbers are Pokefan531's, and that rebuild
+            // moved AWAY from Pokefan531's older numbers
+            // after Robert called them washed-out — these
+            // are new numbers from a new re-scan (lum
+            // 0.8915 vs 0.94, a different matrix), not the
+            // old look, but the same family. Only his eye
+            // on his phone settles whether the accurate
+            // look survives; there is no toggle and no
+            // fallback to the old numbers. No green-mix:
+            // the matrix already carries the channel
+            // crosstalk. The AGB-001 is dark and unlit,
+            // and the ramp already lifts the shadows, so
+            // there is no extra gamma or saturation lift.
             float ri = min(floor(col.r * 32.0), 31.0);
             float gi = min(floor(col.g * 32.0), 31.0);
             float bi = min(floor(col.b * 32.0), 31.0);
@@ -189,9 +194,9 @@ object DisplayShaders {
               texture2D(uGammaLut, vec2((bi + 0.5) / 32.0, vr)).r);
             vec3 lin = pow(ramp, vec3(2.2));
             vec3 m;
-            m.r = 0.94 * (0.82 * lin.r + 0.24 * lin.g - 0.06 * lin.b);
-            m.g = 0.94 * (0.125 * lin.r + 0.665 * lin.g + 0.21 * lin.b);
-            m.b = 0.94 * (0.195 * lin.r + 0.075 * lin.g + 0.73 * lin.b);
+            m.r = 0.8915 * (0.8988 * lin.r + 0.2229 * lin.g - 0.1217 * lin.b);
+            m.g = 0.8915 * (0.1163 * lin.r + 0.6217 * lin.g + 0.2620 * lin.b);
+            m.b = 0.8915 * (0.1831 * lin.r + 0.2438 * lin.g + 0.5731 * lin.b);
             col = pow(max(m, vec3(0.0)), vec3(1.0 / 2.2));
             col = clamp(col, vec3(0.0), vec3(1.0));
           }
@@ -867,9 +872,12 @@ object DisplayShaders {
         // so a dither's intended colour is the average of
         // the corrected shades. GBC is mode 2 (Prism: the
         // SameBoy ramp, LUT row 0, then the mGBA matrix
-        // x0.94); GBA is mode 3 (Dusk: the same fold, LUT
-        // row 1 — Task 7). GB is mode 0 (Jade FSTN) or 1
-        // (Jade pass-through — Task 5).
+        // x0.94); GBA is mode 3 (Dusk: the 2026 profile —
+        // the April 2026 re-scan ramp, LUT row 1, then the
+        // 2026 matrix x0.8915, alpha.36). The ramp sampling
+        // is shared; only the matrix differs by mode. GB
+        // is mode 0 (Jade FSTN) or 1 (Jade pass-through —
+        // Task 5).
         vec3 colourCorrect(vec3 col) {
           if (uMode == 0) {
             float luma = dot(col, vec3(0.299, 0.587, 0.114));
@@ -892,9 +900,15 @@ object DisplayShaders {
               texture2D(uGammaLut, vec2((bi + 0.5) / 32.0, vr)).r);
             vec3 lin = pow(ramp, vec3(2.2));
             vec3 m;
-            m.r = 0.94 * (0.82 * lin.r + 0.24 * lin.g - 0.06 * lin.b);
-            m.g = 0.94 * (0.125 * lin.r + 0.665 * lin.g + 0.21 * lin.b);
-            m.b = 0.94 * (0.195 * lin.r + 0.075 * lin.g + 0.73 * lin.b);
+            if (uMode == 2) {
+              m.r = 0.94 * (0.82 * lin.r + 0.24 * lin.g - 0.06 * lin.b);
+              m.g = 0.94 * (0.125 * lin.r + 0.665 * lin.g + 0.21 * lin.b);
+              m.b = 0.94 * (0.195 * lin.r + 0.075 * lin.g + 0.73 * lin.b);
+            } else {
+              m.r = 0.8915 * (0.8988 * lin.r + 0.2229 * lin.g - 0.1217 * lin.b);
+              m.g = 0.8915 * (0.1163 * lin.r + 0.6217 * lin.g + 0.2620 * lin.b);
+              m.b = 0.8915 * (0.1831 * lin.r + 0.2438 * lin.g + 0.5731 * lin.b);
+            }
             vec3 outCol = pow(max(m, vec3(0.0)), vec3(1.0 / 2.2));
             return clamp(outCol, vec3(0.0), vec3(1.0));
           }
@@ -1446,28 +1460,100 @@ object DisplayShaders {
     }
 
     /**
-     * The measured response ramps (SameBoy's `Core/display.c`,
-     * master ea667ad — the per-channel response of the GBC /
-     * GBA panels, read first-hand for the 2026-11-13 rebuild).
-     * 32 entries, one per 5-bit game value; the frame's 8-bit
-     * values are the core's 5-bit expansion, so floor(c * 32)
-     * recovers the exact index in the shader. SameBoy's ramps
-     * are the deepest of the three measured models (GBC grey8
-     * -> 66, grey24 -> 232, white 255); the Pokefan531 ramps
-     * they replace were the palest (grey8 -> 92, white 243)
-     * and that paleness is what Robert rejected. Gamma varies
-     * with light angle, so neither reference is exact — the
-     * choice is recorded in the rebuild record, not hidden.
-     * Both rows are now SameBoy's ramps (row 0 CGB, row 1 AGB).
+     * The measured response ramps. Row 0 is SameBoy's CGB
+     * ramp (`Core/display.c`, master ea667ad — the
+     * per-channel response of the GBC panel, read
+     * first-hand for the 2026-11-13 rebuild). Row 1 was
+     * SameBoy's AGB ramp from the same rebuild; alpha.36
+     * replaces it with Pokefan531's April 2026 Gen 3
+     * re-scan (Robert, 2026-12-05) — the 2026 profile's
+     * measured ramp, the most accurate GBA numbers
+     * available. 32 entries, one per 5-bit game value;
+     * the frame's 8-bit values are the core's 5-bit
+     * expansion, so floor(c * 32) recovers the exact
+     * index in the shader. SameBoy's ramps are the
+     * deepest of the three measured models (GBC grey8
+     * -> 66, grey24 -> 232, white 255); the Pokefan531
+     * ramps they replaced in 2026-11-13 were the palest
+     * (grey8 -> 92, white 243) and that paleness is what
+     * Robert rejected — the 2026 re-scan is new numbers
+     * from a new measurement, not those old ones, and
+     * the look is his device verdict, not a claim here.
+     * Gamma varies with light angle, so neither
+     * reference is exact — the choice is recorded in
+     * the rebuild record, not hidden.
      */
     val GAMMA_LUT_GBC = listOf(
         0, 6, 12, 20, 28, 36, 45, 56, 66, 76, 88, 100, 113, 125, 137, 149,
         161, 172, 182, 192, 202, 210, 218, 225, 232, 238, 243, 247, 250, 252, 254, 255,
     )
     val GAMMA_LUT_GBA = listOf(
-        0, 3, 8, 14, 20, 26, 33, 40, 47, 54, 62, 70, 78, 86, 94, 103,
-        112, 120, 129, 138, 147, 157, 166, 176, 185, 195, 205, 215, 225, 235, 245, 255,
+        0, 3, 6, 10, 15, 25, 36, 50, 62, 71, 82, 92, 102, 109, 116, 124,
+        131, 138, 145, 152, 160, 168, 176, 184, 193, 202, 211, 218, 229, 240, 249, 255,
     )
+
+    /**
+     * The 2026 colour profile as pure Kotlin numbers —
+     * the April 2026 Pokefan531 Gen 3 re-scan (Atomic's
+     * ColorProfile.kt, alpha.61): the measured gamma ramp
+     * (GAMMA_LUT_GBA, above) and the 2026 matrix. The
+     * runtime correction lives in the shaders (Dusk mode
+     * 3, the recon A1 fold, the plain-program fold) —
+     * this is the same maths in Kotlin, so the numbers
+     * are pinned by tests instead of only by shader text.
+     * The shader folds must carry exactly these
+     * constants: the oracle test pins the Kotlin values
+     * to the same literals the Dusk test pins in the
+     * shader, so the two cannot drift apart unnoticed.
+     */
+    const val COLOUR_2026_LUM = 0.8915f
+
+    /** The 2026 matrix rows: output R / G / B from (lin.r, lin.g, lin.b). */
+    val COLOUR_2026_MATRIX = arrayOf(
+        floatArrayOf(0.8988f, 0.2229f, -0.1217f),
+        floatArrayOf(0.1163f, 0.6217f, 0.2620f),
+        floatArrayOf(0.1831f, 0.2438f, 0.5731f),
+    )
+
+    /**
+     * One 5-bit channel triple through the 2026
+     * correction — a faithful port of Atomic's
+     * correctColour for the 2026 profile: measured-ramp
+     * expansion, the matrix, gamma compression, 5-bit
+     * rounding. Pure, so it runs under plain JVM unit
+     * tests; the shader folds do the same work at
+     * runtime, on the frame's 8-bit values.
+     */
+    fun correctColour2026(r: Int, g: Int, b: Int): Triple<Int, Int, Int> {
+        val targetGamma = 2.2f
+        val rgbMax = 31.0f
+        fun expand(v: Int): Float {
+            return Math.pow(
+                (GAMMA_LUT_GBA[v].toFloat() * (1.0f / 255.0f)).toDouble(),
+                targetGamma.toDouble(),
+            ).toFloat()
+        }
+        val rFloat = expand(r)
+        val gFloat = expand(g)
+        val bFloat = expand(b)
+        val m = COLOUR_2026_MATRIX
+        var rCorrect = COLOUR_2026_LUM * (m[0][0] * rFloat + m[0][1] * gFloat + m[0][2] * bFloat)
+        var gCorrect = COLOUR_2026_LUM * (m[1][0] * rFloat + m[1][1] * gFloat + m[1][2] * bFloat)
+        var bCorrect = COLOUR_2026_LUM * (m[2][0] * rFloat + m[2][1] * gFloat + m[2][2] * bFloat)
+        if (rCorrect < 0.0f) rCorrect = 0.0f
+        if (gCorrect < 0.0f) gCorrect = 0.0f
+        if (bCorrect < 0.0f) bCorrect = 0.0f
+        rCorrect = Math.pow(rCorrect.toDouble(), (1.0f / targetGamma).toDouble()).toFloat()
+        gCorrect = Math.pow(gCorrect.toDouble(), (1.0f / targetGamma).toDouble()).toFloat()
+        bCorrect = Math.pow(bCorrect.toDouble(), (1.0f / targetGamma).toDouble()).toFloat()
+        if (rCorrect > 1.0f) rCorrect = 1.0f
+        if (gCorrect > 1.0f) gCorrect = 1.0f
+        if (bCorrect > 1.0f) bCorrect = 1.0f
+        val rOut = ((rCorrect * rgbMax) + 0.5f).toInt() and 0x1F
+        val gOut = ((gCorrect * rgbMax) + 0.5f).toInt() and 0x1F
+        val bOut = ((bCorrect * rgbMax) + 0.5f).toInt() and 0x1F
+        return Triple(rOut, gOut, bOut)
+    }
 
     /**
      * The LUT as 64 grey values for the 32x2 texture the
@@ -1495,6 +1581,8 @@ object DisplayShaders {
         precision mediump float;
         varying vec2 vTex;
         uniform sampler2D uTex;
+        uniform sampler2D uGammaLut;
+        uniform float uColour2026;
         uniform vec2 uWlCenter;
         uniform vec2 uWlRadii;
         uniform float uWlRot;
@@ -1505,6 +1593,36 @@ object DisplayShaders {
         uniform float uGamma;
         void main() {
           vec3 col = texture2D(uTex, vTex).rgb;
+          // Alpha.36 — the 2026 colour profile (Robert,
+          // 2026-12-05): GBA only, on the chain-off path.
+          // The measured Pokefan531 April 2026 re-scan
+          // ramp (LUT row 1) + the 2026 matrix (x0.8915),
+          // the same fold Dusk runs — so the correction is
+          // the default even with the chain off, and exactly
+          // one correction runs on every GBA path. The flag
+          // is only ever set for the direct Bitmap source
+          // (drawPlain) on a GBA game with the LUT bound —
+          // never for the edge pass's blit, whose framebuffer
+          // already holds the corrected frame — so the row
+          // is the constant 0.75 and GB/GBC never take this
+          // branch. It runs first, before the optics, like
+          // the colour pass runs before the grid pass.
+          if (uColour2026 > 0.5) {
+            float ri = min(floor(col.r * 32.0), 31.0);
+            float gi = min(floor(col.g * 32.0), 31.0);
+            float bi = min(floor(col.b * 32.0), 31.0);
+            vec3 ramp = vec3(
+              texture2D(uGammaLut, vec2((ri + 0.5) / 32.0, 0.75)).r,
+              texture2D(uGammaLut, vec2((gi + 0.5) / 32.0, 0.75)).r,
+              texture2D(uGammaLut, vec2((bi + 0.5) / 32.0, 0.75)).r);
+            vec3 lin = pow(ramp, vec3(2.2));
+            vec3 m;
+            m.r = 0.8915 * (0.8988 * lin.r + 0.2229 * lin.g - 0.1217 * lin.b);
+            m.g = 0.8915 * (0.1163 * lin.r + 0.6217 * lin.g + 0.2620 * lin.b);
+            m.b = 0.8915 * (0.1831 * lin.r + 0.2438 * lin.g + 0.5731 * lin.b);
+            col = pow(max(m, vec3(0.0)), vec3(1.0 / 2.2));
+            col = clamp(col, vec3(0.0), vec3(1.0));
+          }
           // Alpha.12 — Screen Optics (Robert, 2026-11-15):
           // the ambient light's brightness / contrast /
           // gamma, the same three lines as the grid pass

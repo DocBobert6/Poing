@@ -1,20 +1,20 @@
-# Poing! v0.1.0-alpha.35 — Best GBA audio by default
+# Poing! v0.1.0-alpha.36 — Most accurate GBA colour by default
 
-The thirty-fifth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
+The thirty-sixth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
 
-**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.34, so it installs straight over alpha.34 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
+**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.35, so it installs straight over alpha.35 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
 
 ## Download
 
-The signed APK is attached to this release: `poing-v0.1.0-alpha.35.apk` (size + SHA-256 in the Build section below).
+The signed APK is attached to this release: `poing-v0.1.0-alpha.36.apk` (size + SHA-256 in the Build section below).
 
-## What changed in alpha.35
+## What changed in alpha.36
 
-One piece: the sound.
+One piece: the picture on GBA.
 
-- **Sound is cleaner and brighter — the audio is resampled properly and shaped to sound its best, instead of muffled by the old filter.** GBA games get the full treatment; GB and GB Color games get the cleaner resampling too, with their tone unchanged.
-- **Always on, no toggle.** There is nothing to turn on and no new setting anywhere — the old "Audio Filter" switch is gone, because the new sound is the default and the old filter can no longer stack with it. Every game just sounds like this now.
-- **What you should hear:** less grit and harshness, clearer music, fuller low end without mud, and loud moments staying clean instead of clipping. The device gate is your ear, against alpha.34 on the same game at the same moment.
+- **GBA games now use the most accurate colour we have — measured from a real GBA screen, not estimated.** The colour is the default on every GBA game now, with Dusk on or off, with edge smoothing or the reconstruction experiment on. GB and Game Boy Color games are untouched.
+- **Always on, no toggle.** There is nothing to turn on and no new setting anywhere — the measured colour is the default, and it is the only colour correction that runs. Every GBA game just looks like this now.
+- **What you should see:** colours closer to the real handheld. The device gate is your eye, against alpha.35 on the same game at the same moment.
 
 ## What is in it
 

@@ -69,11 +69,12 @@ class EdgeRenderGeometryTest {
     /**
      * The colour-fold, mirrored from COLOUR_FRAGMENT's
      * mode logic (the colour pass): mode 0 is Jade's FSTN
-     * ramp, mode 1 passes through, modes 2 / 3 are the
-     * SameBoy response ramp (LUT row 0 CGB / row 1 AGB)
-     * then the mGBA matrix in linear light (x0.94). The
-     * LUT values come from DisplayShaders itself, so a
-     * LUT change moves both.
+     * ramp, mode 1 passes through, mode 2 is Prism (the
+     * SameBoy CGB ramp, LUT row 0, then the mGBA matrix
+     * in linear light, x0.94), mode 3 is Dusk (alpha.36:
+     * the 2026 re-scan ramp, LUT row 1, then the 2026
+     * matrix, x0.8915). The LUT values come from
+     * DisplayShaders itself, so a LUT change moves both.
      */
     private fun colourCorrect(c: Rgb, mode: Int): Rgb {
         if (mode == 1) return c
@@ -96,9 +97,19 @@ class EdgeRenderGeometryTest {
         val lr = ramp(c.r)
         val lg = ramp(c.g)
         val lb = ramp(c.b)
-        val mR = 0.94 * (0.82 * lr + 0.24 * lg - 0.06 * lb)
-        val mG = 0.94 * (0.125 * lr + 0.665 * lg + 0.21 * lb)
-        val mB = 0.94 * (0.195 * lr + 0.075 * lg + 0.73 * lb)
+        val (mR, mG, mB) = if (mode == 3) {
+            Triple(
+                0.8915 * (0.8988 * lr + 0.2229 * lg - 0.1217 * lb),
+                0.8915 * (0.1163 * lr + 0.6217 * lg + 0.2620 * lb),
+                0.8915 * (0.1831 * lr + 0.2438 * lg + 0.5731 * lb),
+            )
+        } else {
+            Triple(
+                0.94 * (0.82 * lr + 0.24 * lg - 0.06 * lb),
+                0.94 * (0.125 * lr + 0.665 * lg + 0.21 * lb),
+                0.94 * (0.195 * lr + 0.075 * lg + 0.73 * lb),
+            )
+        }
         return Rgb(
             clampF(max(mR, 0.0).pow(1.0 / 2.2).toFloat(), 0f, 1f),
             clampF(max(mG, 0.0).pow(1.0 / 2.2).toFloat(), 0f, 1f),
@@ -595,8 +606,10 @@ class EdgeRenderGeometryTest {
         // The fold's pins — the same numbers the sim checks
         // (C1) and the rebuild measured: the FSTN ramp lands
         // on the Pocket shades, Prism grey8 -> 64, Dusk
-        // grey8 -> 46, white -> 248 in both; and a pure red
-        // pins the matrix itself, not just the greys.
+        // grey8 -> 59 (alpha.36: the 2026 re-scan ramp +
+        // matrix — the old SameBoy numbers said 46), white
+        // -> 248 Prism and 242 Dusk; and a pure red pins
+        // the matrix itself, not just the greys.
         assertTrue(close(colourCorrect(Rgb(1f, 1f, 1f), 0), Rgb(0.647f, 0.710f, 0.647f)))
         assertTrue(close(colourCorrect(Rgb(0f, 0f, 0f), 0), Rgb(0.094f, 0.161f, 0.129f)))
         assertTrue(close(colourCorrect(Rgb(0.322f, 0.322f, 0.322f), 0), Rgb(0.290f, 0.388f, 0.322f)))
@@ -605,8 +618,8 @@ class EdgeRenderGeometryTest {
         val white = Rgb(1f, 1f, 1f)
         assertTrue(close(colourCorrect(g8, 2), Rgb(64f / 255f, 64f / 255f, 64f / 255f), 0.01f))
         assertTrue(close(colourCorrect(white, 2), Rgb(248f / 255f, 248f / 255f, 248f / 255f), 0.01f))
-        assertTrue(close(colourCorrect(g8, 3), Rgb(46f / 255f, 46f / 255f, 46f / 255f), 0.01f))
-        assertTrue(close(colourCorrect(white, 3), Rgb(248f / 255f, 248f / 255f, 248f / 255f), 0.01f))
+        assertTrue(close(colourCorrect(g8, 3), Rgb(59f / 255f, 59f / 255f, 59f / 255f), 0.01f))
+        assertTrue(close(colourCorrect(white, 3), Rgb(242f / 255f, 242f / 255f, 242f / 255f), 0.01f))
         assertTrue(close(colourCorrect(Rgb(1f, 0f, 0f), 2), Rgb(0.8884f, 0.3778f, 0.4625f), 0.002f))
         // Mode 1 passes through exactly (DMG-green / SGB
         // palettes as the core rendered them).

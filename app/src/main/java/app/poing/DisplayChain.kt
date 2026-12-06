@@ -61,15 +61,24 @@ enum class DisplayChain {
          * old form only looked at the resolved chain, and the
          * edge mode resolves to CLEAN — so edge on + core
          * correction on corrected twice and coloured wrong.
-         * Clean with everything off leaves the user's core
-         * setting exactly as set.
+         * Alpha.36: GBA always forces the core correction
+         * off, whatever the chain — Poing owns the GBA colour
+         * now (the 2026 profile, on every GBA path: Dusk,
+         * edge, recon, and the chain-off plain fold), so the
+         * core must never add its own 2019 curve on top. GB
+         * / GBC keep the old rule: the clean path has no
+         * Poing fold, so the user's core setting stands
+         * there. A null system keeps the old behaviour (the
+         * callers that know the game pass it).
          */
         fun effectiveCoreOptions(
             options: Map<String, String>,
             chain: DisplayChain,
             edge: EdgeMode = EdgeMode.OFF,
             recon: ReconMode = ReconMode.OFF,
+            system: GameSystem? = null,
         ): Map<String, String> {
+            if (system == GameSystem.GBA) return options + ("mgba_color_correction" to "OFF")
             if (chain == CLEAN && edge == EdgeMode.OFF && recon == ReconMode.OFF) return options
             return options + ("mgba_color_correction" to "OFF")
         }
