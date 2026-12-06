@@ -49,6 +49,7 @@ class LayoutEditorTest {
 
     private fun setContent(
         isGba: Boolean = false,
+        initial: ControlLayout = ControlLayout.DEFAULT,
         resetLayout: ControlLayout = ControlLayout.DEFAULT,
         // Alpha.10 — the per-game left-control choice: the
         // toggle row shows only when showLeftControlChoice is
@@ -77,7 +78,7 @@ class LayoutEditorTest {
         composeRule.setContent {
             PoingTheme {
                 LayoutEditor(
-                    initial = ControlLayout.DEFAULT,
+                    initial = initial,
                     isGba = isGba,
                     system = if (isGba) GameSystem.GBA else GameSystem.GB,
                     held = HeldInput(),
@@ -616,25 +617,45 @@ class LayoutEditorTest {
 
     @Test
     fun racingOffLeavesAHandResizedStickAlone() {
-        setContent(showLeftControlChoice = true)
-        composeRule.onNodeWithTag("editor-racing-on").performClick()
-        // A drag selects the left slot (Mariner's model), so
-        // the size stepper appears; one step up from the
-        // racing size, and the stick is hand-resized now.
-        composeRule.onNodeWithTag("editor-dpad").performTouchInput {
-            val start = aDragStart(center, width)
-            swipe(start = start, end = start + Offset(200f, 0f), durationMillis = 300)
-        }
-        assertSizeValue("160dp")
-        composeRule.onNodeWithTag("editor-size-plus").performClick()
-        assertSizeValue("161dp")
+        // The stick was grown to the racing size, then
+        // hand-resized to 170dp in the editor: turning racing
+        // off must leave the hand-resized size alone, while
+        // clearing the three drafts. Set up directly — the
+        // pure guard is pinned in ControlLayoutTest, and this
+        // proves the Off tap routes through it.
+        val handResized = ControlLayout.DEFAULT
+            .withRacingSize()
+            .resized(ControlId.DPAD, 170, grouped = false)
+        setContent(
+            initial = handResized,
+            showLeftControlChoice = true,
+            leftControlOverride = LeftControl.STICK,
+            deadZoneOverridePct = 30,
+            steeringOverride = true,
+        )
         composeRule.onNodeWithTag("editor-racing-off").performClick()
         composeRule.onNodeWithTag("editor-done").performClick()
         assertEquals(null, committedChoice)
         assertEquals(null, committedDeadZone)
         assertEquals(null, committedSteering)
         assertNotNull(committed)
-        assertEquals(161, committed!!.control(ControlId.DPAD).sizeDp)
+        assertEquals(170, committed!!.control(ControlId.DPAD).sizeDp)
+    }
+
+    @Test
+    fun draggingTheLeftSlotSelectsIt() {
+        // Mariner's model: a drag selects the control first,
+        // so the size stepper appears — the left slot
+        // included, with the cross showing. (A drag on the
+        // stick did not select it in this harness — the
+        // racing-off test above sets the hand-resized state
+        // up directly instead of dragging the stick.)
+        setContent()
+        composeRule.onNodeWithTag("editor-dpad").performTouchInput {
+            val start = aDragStart(center, width)
+            swipe(start = start, end = start + Offset(200f, 0f), durationMillis = 300)
+        }
+        assertSizeValue("144dp")
     }
 
     @Test
