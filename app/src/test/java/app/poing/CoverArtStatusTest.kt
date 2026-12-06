@@ -1,6 +1,7 @@
 package app.poing
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -218,5 +219,79 @@ class CoverArtStatusTest {
         // A rate-limit 403 without a reset header still names
         // the rate limit — only the "resets …" suffix is absent.
         assertEquals("HTTP 403 — rate limit", rateLimitDetail(403, "0", null))
+    }
+
+    // -- NoMatch TTL gate (alpha.43) -----------------------------------------
+
+    @Test
+    fun noMatchRecordRoundTrips() {
+        val record = NoMatchRecord(1_765_000_000_000L, "abc123")
+        assertEquals("NoMatch:1765000000000:abc123", CoverRepository.formatNoMatchRecord(record))
+        assertEquals(record, CoverRepository.parseNoMatchRecord("NoMatch:1765000000000:abc123"))
+    }
+
+    @Test
+    fun parseNoMatchRecordRejectsLegacyAndMalformed() {
+        // The bare pre-alpha.43 record has no timestamp: it is
+        // not a dated record, so the gate treats it as absent
+        // (and the restore migrates it — see the repository
+        // tests, not this one).
+        assertNull(CoverRepository.parseNoMatchRecord("NoMatch"))
+        assertNull(CoverRepository.parseNoMatchRecord("Failed:HTTP 404"))
+        assertNull(CoverRepository.parseNoMatchRecord("NoMatch:not-a-time:abc"))
+        assertNull(CoverRepository.parseNoMatchRecord("NoMatch:123"))
+        assertNull(CoverRepository.parseNoMatchRecord(""))
+    }
+
+    @Test
+    fun shouldRecheckNoMatchWithoutARecord() {
+        assertTrue(CoverRepository.shouldRecheckNoMatch(null, "abc", 1_000L))
+        assertTrue(CoverRepository.shouldRecheckNoMatch(null, null, 1_000L))
+    }
+
+    @Test
+    fun shouldRecheckNoMatchFreshSameIndexStays() {
+        val now = 1_765_000_000_000L
+        val record = NoMatchRecord(now - 1_000L, "abc123")
+        assertFalse(CoverRepository.shouldRecheckNoMatch(record, "abc123", now))
+    }
+
+    @Test
+    fun shouldRecheckNoMatchExpiredRechecks() {
+        val now = 1_765_000_000_000L
+        val ttl = CoverRepository.NO_MATCH_RECORD_TTL_MS
+        val expired = NoMatchRecord(now - ttl - 1L, "abc123")
+        assertTrue(CoverRepository.shouldRecheckNoMatch(expired, "abc123", now))
+        // Exactly at the boundary the record still holds: the
+        // gate drops it only once it is older than the TTL.
+        val boundary = NoMatchRecord(now - ttl, "abc123")
+        assertFalse(CoverRepository.shouldRecheckNoMatch(boundary, "abc123", now))
+    }
+
+    @Test
+    fun shouldRecheckNoMatchIndexChangeRechecks() {
+        val now = 1_765_000_000_000L
+        val record = NoMatchRecord(now - 1_000L, "abc123")
+        assertTrue(CoverRepository.shouldRecheckNoMatch(record, "def456", now))
+    }
+
+    @Test
+    fun shouldRecheckNoMatchUnknownIndexLeansOnTtlOnly() {
+        val now = 1_765_000_000_000L
+        val record = NoMatchRecord(now - 1_000L, "abc123")
+        // No index file right now: only the TTL can re-check.
+        assertFalse(CoverRepository.shouldRecheckNoMatch(record, null, now))
+        // No index file when the game was checked: the same —
+        // an index change cannot be evaluated, so only the TTL
+        // governs.
+        val unknown = NoMatchRecord(now - 1_000L, "")
+        assertFalse(CoverRepository.shouldRecheckNoMatch(unknown, "abc123", now))
+        assertTrue(
+            CoverRepository.shouldRecheckNoMatch(
+                NoMatchRecord(now - CoverRepository.NO_MATCH_RECORD_TTL_MS - 1L, ""),
+                "abc123",
+                now,
+            ),
+        )
     }
 }

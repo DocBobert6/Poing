@@ -25,6 +25,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -111,12 +112,25 @@ sealed interface CoverState {
     /** A decodable file exists, and this bitmap was decoded from those exact bytes. */
     data class Ready(val bitmap: Bitmap, val file: File) : CoverState
 
-    /** The index has no art for this title. Terminal until the index reloads. */
+    /** The index has no art for this title. Terminal until the index changes, its 7-day TTL expires, or an explicit refresh re-queues it. */
     data class NoMatch(val detail: String) : CoverState
 
     /** "timed out", "HTTP 403", "undecodable", … — re-attempted only by explicit retry. */
     data class Failed(val reason: String) : CoverState
 }
+
+/**
+ * A persisted NoMatch record (alpha.43): when the game was
+ * checked against the index, and which index it was checked
+ * against. The index identity is the SHA-256 of the cached
+ * index file — it changes exactly when the index content
+ * changes. Stored as `NoMatch:<checkedAtMs>:<indexSha>` in
+ * `cover-attempts.properties`; an empty index SHA means no
+ * index file existed when the game was checked, and only the
+ * TTL governs then. Pre-alpha.43 records are the bare string
+ * `NoMatch` — undated, and migrated on first restore.
+ */
+internal data class NoMatchRecord(val checkedAtMs: Long, val indexSha: String)
 
 /** One system, one index state. Independent per system. */
 sealed interface IndexState {
@@ -436,12 +450,17 @@ class CoverRepository(
     private val knownGames = ConcurrentHashMap<String, LibraryGame>()
 
     // Attempted outcomes, persisted (alpha.9, part B): game id
-    // → "NoMatch", or "Failed:<reason>". A game whose attempt
-    // is recorded is never fetched again on app open — setGames
-    // restores its terminal state instead of Missing — until an
-    // explicit retry or index refresh clears the record. Ready
-    // is implied by the file on disk and needs no record. The
-    // file is `cover-attempts.properties` in the filesDir root.
+    // → "NoMatch:<checkedAtMs>:<indexSha>" (alpha.43; a legacy
+    // bare "NoMatch" migrates to the dated form on restore),
+    // or "Failed:<reason>". A recorded attempt is never
+    // fetched again on app open — setGames restores its
+    // terminal state instead of Missing — until an explicit
+    // retry or index refresh clears the record; a NoMatch is
+    // also re-queued when its 7-day TTL expires or the index
+    // changed since it was checked (see
+    // [shouldRecheckNoMatch]). Ready is implied by the file
+    // on disk and needs no record. The file is
+    // `cover-attempts.properties` in the filesDir root.
     // The map is guarded by [attemptsLock]: [publish] runs from
     // three parallel pipeline coroutines and from the UI scope.
     private val attemptsLock = Any()
@@ -524,6 +543,10 @@ class CoverRepository(
         // way, so a removed game that is re-imported gets
         // its cover back for free.
         _customCovers.value = customBitmaps.filterKeys { it in byId.keys }
+        // Alpha.43 — the index SHA per system, computed once
+        // per setGames: the gate compares each NoMatch record
+        // against the index it was checked against.
+        val indexShaBySystem = mutableMapOf<GameSystem, String?>()
         for (game in games) {
             if (_covers.value[game.id] != null) continue
             val disk = diskBitmaps[game.id]
@@ -538,6 +561,27 @@ class CoverRepository(
                 // ever starts a fetch.
                 val attempt = synchronized(attemptsLock) { attempts[game.id] }
                 when {
+                    // Alpha.43 — the TTL gate: a dated NoMatch
+                    // is re-checked when its 7-day TTL expired
+                    // or the index changed since it was
+                    // checked; a fresh record against the same
+                    // index restores NoMatch, with no network.
+                    // A legacy bare `NoMatch` (pre-alpha.43,
+                    // undated) stays NoMatch, and the publish
+                    // below migrates it to a dated record, so
+                    // the TTL starts at the upgrade — no fetch
+                    // storm on the first open after it.
+                    attempt != null && attempt.startsWith("NoMatch:") -> {
+                        val record = parseNoMatchRecord(attempt)
+                        val currentSha = indexShaBySystem.getOrPut(game.system) {
+                            indexShaFor(game.system)
+                        }
+                        if (shouldRecheckNoMatch(record, currentSha, System.currentTimeMillis())) {
+                            publish(game.id, CoverState.Missing)
+                        } else {
+                            publish(game.id, CoverState.NoMatch("no art in index"))
+                        }
+                    }
                     attempt == "NoMatch" ->
                         publish(game.id, CoverState.NoMatch("no art in index"))
                     attempt != null && attempt.startsWith("Failed:") ->
@@ -585,11 +629,11 @@ class CoverRepository(
     /**
      * Re-enqueue exactly the failed games — and only them.
      * A Ready game is untouched; a NoMatch game stays NoMatch
-     * (terminal until its index reloads). A failed index is
-     * re-attempted: the systems that have failed games have
-     * their Failed index state cleared, so the next pipeline
-     * run downloads the index again instead of failing fast
-     * on the remembered failure.
+     * (terminal until its index reloads or its TTL expires).
+     * A failed index is re-attempted: the systems that have
+     * failed games have their Failed index state cleared, so
+     * the next pipeline run downloads the index again instead
+     * of failing fast on the remembered failure.
      */
     suspend fun retryFailed() {
         scanDone.join()
@@ -765,13 +809,30 @@ class CoverRepository(
         // instead of re-fetching; Ready and Missing clear the
         // record. Only rewrite the file when the map actually
         // changes, so a restore re-publishing the same value
-        // costs no write.
-        val record = when (state) {
-            is CoverState.NoMatch -> "NoMatch"
-            is CoverState.Failed -> "Failed:${state.reason}"
-            else -> null
-        }
+        // costs no write. Alpha.43: a NoMatch record is dated
+        // (see [NoMatchRecord]) and gated at restore by
+        // [shouldRecheckNoMatch].
         synchronized(attemptsLock) {
+            // A NoMatch record is dated at determination and
+            // never re-stamped by a restore: the TTL runs from
+            // the check, not the open. A dated record survives
+            // its own re-publish untouched; a first
+            // determination, or a legacy bare `NoMatch`, is
+            // stamped with now + the current index.
+            val record = when (state) {
+                is CoverState.NoMatch -> {
+                    val existing = attempts[id]?.let { parseNoMatchRecord(it) }
+                    if (existing != null) {
+                        attempts[id]
+                    } else {
+                        val system = knownGames[id]?.system
+                        val sha = system?.let { indexShaFor(it) } ?: ""
+                        formatNoMatchRecord(NoMatchRecord(System.currentTimeMillis(), sha))
+                    }
+                }
+                is CoverState.Failed -> "Failed:${state.reason}"
+                else -> null
+            }
             val changed = if (record != null) {
                 if (attempts[id] != record) {
                     attempts[id] = record
@@ -863,6 +924,19 @@ class CoverRepository(
         File(root, "art-index-${system.name.lowercase()}.txt")
 
     /**
+     * The identity of the system's current index: the SHA-256
+     * of the cached index file. Null when no index file
+     * exists (never downloaded, or deleted by a refresh) —
+     * the gate then leans on the TTL alone. Disk-only, no
+     * network: setGames restores without fetching.
+     */
+    private fun indexShaFor(system: GameSystem): String? {
+        val bytes = runCatching { indexFile(system).readBytes() }.getOrNull() ?: return null
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
      * The startup scan: every file in covers/ is decoded, in
      * memory, before it is trusted. A file that decodes is
      * restored (its bitmap waits in [diskBitmaps] for the
@@ -930,9 +1004,13 @@ class CoverRepository(
         // network fetch at all, not even an index download: the
         // index is not persisted across opens, so ensureIndex
         // would otherwise re-download a never-loaded index on
-        // every open. A new Missing game is picked up because
-        // setGames calls this when the gate is open, and
-        // retryFailed publishes Missing before calling it.
+        // every open. The exception is an alpha.43 TTL
+        // re-check: a NoMatch whose record expired, or whose
+        // index changed, becomes Missing at setGames and
+        // fetches once — then it is sticky again for 7 days.
+        // A new Missing game is picked up because setGames
+        // calls this when the gate is open, and retryFailed
+        // publishes Missing before calling it.
         val systems = _covers.value.entries
             .filter { it.value is CoverState.Missing }
             .mapNotNull { knownGames[it.key]?.system }
@@ -1254,6 +1332,61 @@ class CoverRepository(
 
         /** Total budget for one art file (see [processGame]). */
         const val ART_BUDGET_MS: Long = 20_000
+
+        /**
+         * A NoMatch record older than this is dropped — the
+         * game is re-checked against the current index
+         * (Atomic's NO_MATCH_RECORD_TTL_MS, same value).
+         * NoMatch is sticky for 7 days, then re-checked; an
+         * index change re-checks it sooner. This is a
+         * candidate for the still-open fetch-on-open issue
+         * (alpha.21), not a fix for it — until Robert reports
+         * which game the diagnostic names, it stays a
+         * candidate. Atomic's 24h attempt TTL for Failed
+         * records was NOT ported: Poing's Failed stays
+         * terminal until an explicit Retry.
+         */
+        const val NO_MATCH_RECORD_TTL_MS: Long = 7L * 24 * 60 * 60 * 1000
+
+        /**
+         * Parse a persisted NoMatch record. Null for the
+         * legacy bare `NoMatch`, for a malformed value, and
+         * for anything that is not a NoMatch record at all —
+         * a stale record is no record at all, and the gate
+         * re-checks it.
+         */
+        fun parseNoMatchRecord(value: String): NoMatchRecord? {
+            val parts = value.split(":")
+            if (parts.size != 3 || parts[0] != "NoMatch") return null
+            val checkedAt = parts[1].toLongOrNull() ?: return null
+            return NoMatchRecord(checkedAt, parts[2])
+        }
+
+        /** The persisted form of a NoMatch record. */
+        fun formatNoMatchRecord(record: NoMatchRecord): String =
+            "NoMatch:${record.checkedAtMs}:${record.indexSha}"
+
+        /**
+         * A NoMatch game is re-checked when it has no record,
+         * when its record expired, or when the index changed
+         * since it was checked (Atomic's shouldRecheckNoMatch,
+         * same shape). A null current index SHA means no index
+         * file exists right now — only the TTL governs then.
+         * An empty stored SHA means no index file existed when
+         * the game was checked — the same. Pure, so the TTL
+         * boundary is pinned by tests.
+         */
+        fun shouldRecheckNoMatch(
+            record: NoMatchRecord?,
+            currentIndexSha: String?,
+            nowMs: Long,
+        ): Boolean {
+            if (record == null) return true
+            if (nowMs - record.checkedAtMs > NO_MATCH_RECORD_TTL_MS) return true
+            return currentIndexSha != null &&
+                record.indexSha.isNotEmpty() &&
+                record.indexSha != currentIndexSha
+        }
 
         /** The git-trees response says whether it was cut short. A truncated tree is a failure, not a short index. */
         private val TRUNCATED_FLAG = Regex(""""truncated"\s*:\s*true""")

@@ -1,19 +1,20 @@
-# Poing! v0.1.0-alpha.42 — Blurred cover wash on library tiles
+# Poing! v0.1.0-alpha.43 — TTL-gated NoMatch re-check
 
-The forty-second signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
+The forty-third signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
 
-**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.41, so it installs straight over alpha.41 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
+**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.42, so it installs straight over alpha.42 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
 
 ## Download
 
-The signed APK is attached to this release: `poing-v0.1.0-alpha.42.apk` (size + SHA-256 in the Build section below).
+The signed APK is attached to this release: `poing-v0.1.0-alpha.43.apk` (size + SHA-256 in the Build section below).
 
-## What changed in alpha.42
+## What changed in alpha.43
 
-The library tiles got their own blurred wash — each row and grid cell now sits on a blurred, darkened copy of that game's own box art.
+A game the cover index has no art for is now re-checked on a schedule, instead of never — or on every open.
 
-- **Blurred cover wash, on library tiles.** The background behind a row's cover tile + title, and behind a grid cell's tile + title, is a blurred, darkened copy of that game's box art. It is generated once from the cover, cached on disk, and deleted with the game — a replaced cover (custom cover set, re-download) regenerates it instead of showing the old wash. Games without art keep the existing fallback background, unchanged. The wash is darkened 85% so the white row title stays readable on it, and the action buttons (Cover / Saves / Remove) stay on the black surface outside the wash, so their contrast is exactly as before.
-- **Nothing else changes.** Racing mode, manual cover-index refresh, library names + Rename, atomic save writes, the 64 MB import cap, audio, display, RetroAchievements, and controls are exactly as alpha.41 left them.
+- **TTL-gated NoMatch re-check.** A NoMatch record now carries when the game was checked and which index it was checked against. A game with no art is re-checked when its 7-day TTL expires, or sooner when the cover index changes (new art added upstream). A fresh NoMatch against the same index still restores with no network, exactly as before — and the manual refresh row in Settings still re-checks coverless games on demand; the TTL gates the automatic re-check only. Records written before this build are undated and migrate on first restore, so there is no fetch storm on the first open after the update.
+- **Candidate, not a fix.** This is a candidate for the still-open fetch-on-open issue — a game that matched nothing being re-fetched on every open would be fixed by this gate — but until the game the diagnostic names is reported, it stays a candidate, not a fix.
+- **Nothing else changes.** Blurred cover wash, Racing mode, manual cover-index refresh, library names + Rename, atomic save writes, the 64 MB import cap, audio, display, RetroAchievements, and controls are exactly as alpha.42 left them.
 
 ## What is in it
 

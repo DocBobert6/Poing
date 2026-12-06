@@ -16,6 +16,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Properties
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1348,6 +1352,132 @@ class CoverRepositoryTest {
         assertEquals(CoverState.NoMatch("no art in index"), second.covers.value["gb1"])
         assertEquals(0, calls.get())
         second.close()
+    }
+
+    // -- NoMatch TTL gate (alpha.43) ------------------------------------------
+
+    /** The persisted attempt record for one game, or null. */
+    private fun attemptRecord(id: String): String? {
+        val file = File(temp.root, "cover-attempts.properties")
+        if (!file.exists()) return null
+        val props = Properties()
+        FileInputStream(file).use { props.load(it) }
+        return props.getProperty(id)
+    }
+
+    /** Rewrite one game's attempt record in the persisted file. */
+    private fun writeAttemptRecord(id: String, value: String) {
+        val file = File(temp.root, "cover-attempts.properties")
+        val props = Properties()
+        if (file.exists()) FileInputStream(file).use { props.load(it) }
+        props.setProperty(id, value)
+        FileOutputStream(file).use { props.store(it, null) }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    @Test
+    fun noMatchRecordIsDatedAndRechecksAfterTtlExpires() = runBlocking {
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            if (url.contains("git/trees")) treeHttpResult(url)
+            else HttpFetchResult.success(TINY_PNG)
+        }
+        val g = game("gb1", "METROID", "metroid.gb", GameSystem.GB)
+        val first = repo(httpGet)
+        first.setGames(listOf(g))
+        first.setGate(CoverArtGate.OPEN)
+        assertTrue(first.awaitIdle())
+        assertEquals(CoverState.NoMatch("no art in index"), first.covers.value["gb1"])
+        // The determination wrote a dated record, not the bare
+        // pre-alpha.43 "NoMatch".
+        val written = attemptRecord("gb1")
+        assertNotNull(written)
+        val record = CoverRepository.parseNoMatchRecord(written!!)
+        assertNotNull(record)
+        first.close()
+        // Age the record past the 7-day TTL, keeping the same
+        // index SHA: the next open re-checks the game.
+        val ttl = CoverRepository.NO_MATCH_RECORD_TTL_MS
+        writeAttemptRecord(
+            "gb1",
+            CoverRepository.formatNoMatchRecord(
+                NoMatchRecord(System.currentTimeMillis() - ttl - 3_600_000L, record!!.indexSha),
+            ),
+        )
+        val second = repo(httpGet)
+        second.setGames(listOf(g))
+        // The gate re-queued it before the gate even opened:
+        // Missing, not a restored NoMatch.
+        assertEquals(CoverState.Missing, second.covers.value["gb1"])
+        second.setGate(CoverArtGate.OPEN)
+        assertTrue(second.awaitIdle())
+        // The fake index still has no art for it, so it lands
+        // NoMatch again — and the record is stamped fresh.
+        assertEquals(CoverState.NoMatch("no art in index"), second.covers.value["gb1"])
+        val restamped = CoverRepository.parseNoMatchRecord(attemptRecord("gb1")!!)
+        assertNotNull(restamped)
+        assertTrue(restamped!!.checkedAtMs > record.checkedAtMs)
+        assertEquals(record.indexSha, restamped.indexSha)
+        second.close()
+    }
+
+    @Test
+    fun noMatchRechecksWhenIndexChanges() = runBlocking {
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            if (url.contains("git/trees")) treeHttpResult(url)
+            else HttpFetchResult.success(TINY_PNG)
+        }
+        val g = game("gb1", "METROID", "metroid.gb", GameSystem.GB)
+        val first = repo(httpGet)
+        first.setGames(listOf(g))
+        first.setGate(CoverArtGate.OPEN)
+        assertTrue(first.awaitIdle())
+        assertEquals(CoverState.NoMatch("no art in index"), first.covers.value["gb1"])
+        first.close()
+        // The index gains an entry (still nothing for this
+        // game): its SHA changes, so the fresh record no
+        // longer matches the current index.
+        val indexFile = File(temp.root, "art-index-gb.txt")
+        assertTrue(indexFile.exists())
+        indexFile.writeText("Tetris (World).png\nDr. Mario (World).png\nNew Game (World).png\n")
+        val second = repo(httpGet)
+        second.setGames(listOf(g))
+        assertEquals(CoverState.Missing, second.covers.value["gb1"])
+        second.setGate(CoverArtGate.OPEN)
+        assertTrue(second.awaitIdle())
+        assertEquals(CoverState.NoMatch("no art in index"), second.covers.value["gb1"])
+        second.close()
+    }
+
+    @Test
+    fun legacyNoMatchRecordMigratesWithoutRefetch() = runBlocking {
+        val calls = AtomicInteger(0)
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            calls.incrementAndGet()
+            if (url.contains("git/trees")) treeHttpResult(url)
+            else HttpFetchResult.success(TINY_PNG)
+        }
+        // A pre-alpha.43 device: the bare record, and the
+        // index file it was checked against.
+        val indexBytes = "Tetris (World).png\nDr. Mario (World).png\n".toByteArray()
+        File(temp.root, "art-index-gb.txt").writeBytes(indexBytes)
+        writeAttemptRecord("gb1", "NoMatch")
+        val g = game("gb1", "METROID", "metroid.gb", GameSystem.GB)
+        val r = repo(httpGet)
+        r.setGames(listOf(g))
+        r.setGate(CoverArtGate.OPEN)
+        assertTrue(r.awaitIdle())
+        // The game stays NoMatch with no network: the legacy
+        // record migrates, it does not expire.
+        assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gb1"])
+        assertEquals(0, calls.get())
+        val migrated = CoverRepository.parseNoMatchRecord(attemptRecord("gb1")!!)
+        assertNotNull(migrated)
+        assertEquals(sha256Hex(indexBytes), migrated!!.indexSha)
+        r.close()
     }
 
     @Test
