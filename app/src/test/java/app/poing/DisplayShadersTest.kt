@@ -122,13 +122,13 @@ class DisplayShadersTest {
         // loudly: GBC index 9 is 76 (Pokefan531 said 110 —
         // the known reference disagreement, light angle),
         // GBC index 16 is 161; GBA index 12 is 102, GBA
-        // index 19 is 184, GBA index 20 is 193 (the old
-        // SameBoy row said 78, 138, 147).
+        // index 23 is 184, GBA index 24 is 193 (the old
+        // SameBoy row said 78, 176, 185).
         assertEquals(76, gbc[9])
         assertEquals(161, gbc[16])
         assertEquals(102, gba[12])
-        assertEquals(184, gba[19])
-        assertEquals(193, gba[20])
+        assertEquals(184, gba[23])
+        assertEquals(193, gba[24])
         // The texture pixels: row 0 is the GBC ramp, row 1
         // the GBA ramp, 64 values in all.
         val pixels = DisplayShaders.gammaLutPixels()
