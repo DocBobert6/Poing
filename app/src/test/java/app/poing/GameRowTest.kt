@@ -390,6 +390,14 @@ class GameRowTest {
         val bitmap = whiteCover()
         val coverFile = temp.newFile("cover.png").also { writePng(bitmap, it) }
         val washFile = coverWashFile(temp.root, "abc123")
+        // The wash file is pre-generated here: the row loads it
+        // from disk on its own (the generation runs on
+        // Dispatchers.IO, which the Compose test rule's runTest
+        // scheduler never advances — the generation path itself
+        // is proven in CoverWashTest, under runBlocking). The
+        // file is newer than the cover, so the row reads it
+        // instead of regenerating it.
+        assertTrue(generateCoverWash(bitmap, washFile))
         composeRule.setContent {
             PoingTheme {
                 GameRow(
@@ -402,14 +410,13 @@ class GameRowTest {
                 )
             }
         }
-        // The wash generates on IO in a LaunchedEffect — wait
-        // for the zone tag to appear, then the file is there too.
+        // The wash loads from disk in a LaunchedEffect — wait
+        // for the zone tag to appear.
         composeRule.waitUntil(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithTag("game-row-wash")
                 .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("game-row-wash").assertIsDisplayed()
-        assertTrue("the wash file must be generated", washFile.isFile)
         // The title still reads on the wash, and the buttons
         // are still there — the wash is behind the title, not
         // over it.
@@ -437,6 +444,10 @@ class GameRowTest {
         val bitmap = whiteCover()
         val coverFile = temp.newFile("cover.png").also { writePng(bitmap, it) }
         val washFile = coverWashFile(temp.root, "abc123")
+        // Pre-generated, as in the row test above: the
+        // generation's IO switch never advances under the
+        // Compose rule's runTest scheduler.
+        assertTrue(generateCoverWash(bitmap, washFile))
         composeRule.setContent {
             PoingTheme {
                 GameGridCell(
@@ -454,7 +465,6 @@ class GameRowTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("game-grid-wash").assertIsDisplayed()
-        assertTrue("the wash file must be generated", washFile.isFile)
     }
 
     @Test

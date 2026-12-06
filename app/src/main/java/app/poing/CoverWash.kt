@@ -1,7 +1,6 @@
 package app.poing
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,11 +49,16 @@ import kotlinx.coroutines.withContext
  */
 
 /**
- * The wash darkening, as an ARGB black overlay: 0xD9 is 85%
+ * The wash darkening, as a black overlay's alpha: 0xD9 is 85%
  * black over the blurred art. See the design note above for
- * the worst-case contrast math behind the number.
+ * the worst-case contrast math behind the number. Applied as
+ * pixel math in [darkenWashPixels], not Canvas.drawColor:
+ * the Canvas call is exact SRC_OVER on a real device, but
+ * Robolectric's shadow Canvas does not execute it (proven by
+ * the alpha.42 CI failure — the wash decoded pure white), so
+ * the darkening must be observable in a test.
  */
-const val WASH_DARKEN_ARGB: Int = 0xD9000000.toInt()
+const val WASH_DARKEN_ALPHA: Int = 0xD9 // 217 of 255, i.e. 85% black
 
 /** The wash is generated at Atomic's size: 216x144. */
 const val WASH_WIDTH: Int = 216
@@ -85,6 +89,33 @@ fun washIsFresh(coverFile: File, washFile: File): Boolean =
     washFile.isFile && coverFile.lastModified() <= washFile.lastModified()
 
 /**
+ * Darken a wash bitmap in place: each channel keeps
+ * (255 - [WASH_DARKEN_ALPHA])/255 of its value — the exact
+ * result of drawing 85% black over opaque art with SRC_OVER
+ * (255 keeps 38, 0 keeps 0). The alpha channel is untouched:
+ * the wash is opaque art, and the darkening must never make
+ * it transparent. Pixel math, not Canvas: Robolectric's
+ * shadow Canvas does not execute drawColor, so a Canvas
+ * darkening would be unprovable in a test (and invisible in
+ * the test run) — this loop is exact on device and under
+ * Robolectric alike.
+ */
+fun darkenWashPixels(bitmap: Bitmap) {
+    val keep = 255 - WASH_DARKEN_ALPHA // 38
+    val pixels = IntArray(bitmap.width * bitmap.height)
+    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    for (i in pixels.indices) {
+        val p = pixels[i]
+        val a = p ushr 24
+        val r = ((p shr 16) and 0xFF) * keep / 255
+        val g = ((p shr 8) and 0xFF) * keep / 255
+        val b = (p and 0xFF) * keep / 255
+        pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    bitmap.setPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+}
+
+/**
  * Generate a game's wash from its decoded cover bitmap and
  * write it atomically to [washFile] (alpha.39's helper — a
  * kill mid-write never leaves a torn wash). The source bitmap
@@ -99,7 +130,7 @@ fun generateCoverWash(source: Bitmap, washFile: File): Boolean {
         val tiny = Bitmap.createScaledBitmap(source, WASH_TINY_WIDTH, WASH_TINY_HEIGHT, true)
         val big = Bitmap.createScaledBitmap(tiny, WASH_WIDTH, WASH_HEIGHT, true)
         tiny.recycle()
-        Canvas(big).drawColor(WASH_DARKEN_ARGB)
+        darkenWashPixels(big)
         val out = ByteArrayOutputStream()
         val encoded = big.compress(Bitmap.CompressFormat.PNG, 100, out)
         big.recycle()

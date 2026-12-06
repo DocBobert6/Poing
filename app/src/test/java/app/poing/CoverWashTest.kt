@@ -87,6 +87,21 @@ class CoverWashTest {
     }
 
     @Test
+    fun darkenWashPixelsKeeps38Of255() {
+        // The pixel math, pinned directly: 85% black over
+        // opaque white keeps 38 of 255 per channel, and the
+        // alpha stays opaque — the darkening must never make
+        // the wash transparent.
+        val bitmap = solidBitmap(4, 4, Color.WHITE)
+        darkenWashPixels(bitmap)
+        val pixel = bitmap.getPixel(0, 0)
+        assertEquals(38, Color.red(pixel))
+        assertEquals(38, Color.green(pixel))
+        assertEquals(38, Color.blue(pixel))
+        assertEquals(255, Color.alpha(pixel))
+    }
+
+    @Test
     fun generateCoverWashKeepsTheHueOfAColouredCover() {
         // A pure-red cover stays red, only darker: the wash is
         // a tint of the game's art, not a grey smear.
