@@ -197,10 +197,10 @@ class AppUpdateTest {
     @Test
     fun currentVersionReadsTheApkVersionName() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        // The test APK carries the app's versionName (0.1.0-alpha.36
-        // since the alpha.36 version bump). This expectation must
+        // The test APK carries the app's versionName (0.1.0-alpha.37
+        // since the alpha.37 version bump). This expectation must
         // track versionName in app/build.gradle.kts.
-        assertEquals(AppVersion(0, 1, 0, listOf("alpha", "36")), currentAppVersion(context))
+        assertEquals(AppVersion(0, 1, 0, listOf("alpha", "37")), currentAppVersion(context))
     }
 
     @Test
