@@ -1250,6 +1250,11 @@ class AppSettingsScreenTest {
                 false
             }
         }
+        // The result line appears below the description, so the
+        // row grows when it lands — scroll it into view before
+        // asserting it is displayed.
+        composeRule.onNodeWithTag("settings-list")
+            .performScrollToNode(hasTestTag("refresh-cover-index-result"))
         composeRule.onNodeWithTag("refresh-cover-index-result").assertIsDisplayed()
         repo.close()
     }
