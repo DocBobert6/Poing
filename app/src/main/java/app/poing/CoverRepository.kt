@@ -130,7 +130,7 @@ sealed interface CoverState {
  * TTL governs then. Pre-alpha.43 records are the bare string
  * `NoMatch` — undated, and migrated on first restore.
  */
-internal data class NoMatchRecord(val checkedAtMs: Long, val indexSha: String)
+data class NoMatchRecord(val checkedAtMs: Long, val indexSha: String)
 
 /** One system, one index state. Independent per system. */
 sealed interface IndexState {
