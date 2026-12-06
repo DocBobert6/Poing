@@ -1,19 +1,20 @@
-# Poing! v0.1.0-alpha.34 — Achievement Center build 3: screenshot on unlock
+# Poing! v0.1.0-alpha.35 — Best GBA audio by default
 
-The thirty-fourth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
+The thirty-fifth signed alpha of Poing!, the standalone Game Boy / Game Boy Color / Game Boy Advance emulator for Android (mGBA core, one app, arm64-v8a only).
 
-**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.33, so it installs straight over alpha.33 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
+**Install first — read this:** this alpha is signed with the same release key as alpha.1 through alpha.34, so it installs straight over alpha.34 — no uninstall needed, saves and settings carry over. It will **not** install over the debug builds (different key). Uninstall the debug build first. Uninstalling wipes local saves (battery saves + save states); RetroAchievements progress is server-side and safe.
 
 ## Download
 
-The signed APK is attached to this release: `poing-v0.1.0-alpha.34.apk` (size + SHA-256 in the Build section below).
+The signed APK is attached to this release: `poing-v0.1.0-alpha.35.apk` (size + SHA-256 in the Build section below).
 
-## What changed in alpha.34
+## What changed in alpha.35
 
-The last of the three queued Achievement Center builds — one piece:
+One piece: the sound.
 
-- **Screenshot on unlock.** Every achievement unlock can now save a screenshot of the moment it happened. Turn it on in Settings → RetroAchievements ("Screenshot on unlock", off by default) and each unlock saves one PNG to Pictures/Poing!, named for the game and the achievement ("Poing-Tetris-Clear_40_Lines-20261119-151234.png"), so a screenshot names the moment it caught. One shot per unlock, of the frame on screen when the popup appears. Off means exactly today's behaviour: no screenshot is taken.
-- **No clip.** This is the screenshot half only — there is no video clip of the seconds before an unlock. That would need a new always-recording buffer, and it is not in this build.
+- **Sound is cleaner and brighter — the audio is resampled properly and shaped to sound its best, instead of muffled by the old filter.** GBA games get the full treatment; GB and GB Color games get the cleaner resampling too, with their tone unchanged.
+- **Always on, no toggle.** There is nothing to turn on and no new setting anywhere — the old "Audio Filter" switch is gone, because the new sound is the default and the old filter can no longer stack with it. Every game just sounds like this now.
+- **What you should hear:** less grit and harshness, clearer music, fuller low end without mud, and loud moments staying clean instead of clipping. The device gate is your ear, against alpha.34 on the same game at the same moment.
 
 ## What is in it
 
