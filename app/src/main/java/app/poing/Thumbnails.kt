@@ -169,6 +169,16 @@ object Thumbnails {
         return null
     }
 
+    /**
+     * Alpha.38 — the index title for a matched box-art file:
+     * the filename without its ".png" ("Tetris (World).png" ->
+     * "Tetris (World)"). Null when there is no match, or the
+     * name is blank — the row then falls through to the stem.
+     * Mirrors Atomic's indexTitleForFile.
+     */
+    fun indexTitleForFile(fileName: String?): String? =
+        fileName?.removeSuffix(".png")?.trim()?.takeIf { it.isNotEmpty() }
+
     /** The box-art filename for one title, from the folder index, or null. */
     fun matchArtFile(title: String, index: List<IndexedArt>): String? {
         val want = normalizeTitle(title)

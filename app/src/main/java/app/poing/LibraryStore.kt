@@ -18,7 +18,47 @@ data class LibraryGame(
     val sourceName: String,
     val sha256: String,
     val addedAt: Long,
+    /**
+     * Alpha.38 — the user's rename, "" when none. Stored in the
+     * library index (8th field), so it survives a restart and a
+     * re-import. It is the first step of the display-name
+     * priority in [resolveDisplayName].
+     */
+    val customName: String = "",
 )
+
+/**
+ * Alpha.38 — the filename stem: the source name without its
+ * extension ("Kirby.gba" -> "Kirby"). For a .zip import the
+ * source name is already the inner ROM's name, so the stem is
+ * the inner stem. Blank stays blank — the caller falls through.
+ */
+fun fileStem(sourceName: String): String =
+    sourceName.substringBeforeLast('.', sourceName)
+
+/**
+ * Alpha.38 — the name a library row shows for a game, in
+ * Atomic's priority order (A5): (1) the user's rename, (2) the
+ * cover-art index title the matcher already found, (3) the
+ * filename stem, (4) the ROM header title. A blank value at any
+ * step falls through to the next; the header title is never
+ * blank (addRom falls back to the filename when the header has
+ * none). Pure, so the order pins in plain JVM tests.
+ */
+fun resolveDisplayName(
+    customName: String,
+    coverTitle: String?,
+    stem: String,
+    headerTitle: String,
+): String {
+    val renamed = customName.trim()
+    if (renamed.isNotEmpty()) return renamed
+    val cover = coverTitle?.trim().orEmpty()
+    if (cover.isNotEmpty()) return cover
+    val stemmed = stem.trim()
+    if (stemmed.isNotEmpty()) return stemmed
+    return headerTitle
+}
 
 /**
  * Phase 3 library store: file-based, no database. Games live as
@@ -75,6 +115,11 @@ class LibraryStore(private val root: File) {
             sourceName = sourceName,
             sha256 = sha,
             addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            // Alpha.38 — a re-import keeps the user's rename,
+            // like Atomic's preset carry-over: the stored row
+            // is refreshed, the rename is not a property of
+            // the imported file.
+            customName = existing?.customName ?: "",
         )
         gamesDir.mkdirs()
         File(gamesDir, fileName).writeBytes(bytes)
@@ -129,6 +174,25 @@ class LibraryStore(private val root: File) {
         saveIndex(list().filter { it.id != game.id })
     }
 
+    /**
+     * Alpha.38 — rename a game: the name is stored in the
+     * library index row, so it survives a restart and a
+     * re-import (addRom keeps it). The name is trimmed; an
+     * empty save clears the rename and the row falls back to
+     * the cover title / stem / header title. True when the
+     * row was found and rewritten — the screen re-lists on
+     * success, so a failed write simply leaves the old name
+     * showing.
+     */
+    fun rename(game: LibraryGame, name: String): Boolean {
+        val games = list()
+        if (games.none { it.id == game.id }) return false
+        saveIndex(games.map {
+            if (it.id == game.id) it.copy(customName = name.trim()) else it
+        })
+        return true
+    }
+
     // -- index file: one escaped pipe-delimited line per game ----
 
     private fun saveIndex(games: List<LibraryGame>) {
@@ -137,6 +201,11 @@ class LibraryStore(private val root: File) {
             listOf(
                 game.id, game.title, game.system.name, game.fileName,
                 game.sourceName, game.sha256, game.addedAt.toString(),
+                // Alpha.38 — the 8th field. Old 7-field lines
+                // still parse (see parseLine): a rename is
+                // never lost by an app update, and an old index
+                // never fails to load.
+                game.customName,
             ).joinToString("|") { escape(it) }
         }
         indexFile.writeText(if (games.isEmpty()) "" else "$text\n")
@@ -145,7 +214,7 @@ class LibraryStore(private val root: File) {
     private fun parseLine(line: String): LibraryGame? {
         if (line.isBlank()) return null
         val parts = splitEscaped(line).map(::unescape)
-        if (parts.size != 7) return null
+        if (parts.size != 7 && parts.size != 8) return null
         val system = try {
             GameSystem.valueOf(parts[2])
         } catch (_: IllegalArgumentException) {
@@ -160,6 +229,7 @@ class LibraryStore(private val root: File) {
             sourceName = parts[4],
             sha256 = parts[5],
             addedAt = addedAt,
+            customName = if (parts.size == 8) parts[7] else "",
         )
     }
 

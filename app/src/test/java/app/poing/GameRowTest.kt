@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -276,5 +278,84 @@ class GameRowTest {
             }
         }
         composeRule.onAllNodesWithText("Achievements", substring = true).assertCountEquals(0)
+    }
+
+    // -- alpha.38: display names + hold menu ----------------------
+
+    @Test
+    fun rowShowsDisplayNameInsteadOfHeaderTitle() {
+        composeRule.setContent {
+            PoingTheme {
+                GameRow(
+                    game = game(),
+                    coverBitmap = null,
+                    onPlay = {},
+                    onRemove = {},
+                    displayName = "Tetris (World)",
+                )
+            }
+        }
+        composeRule.onNodeWithText("Tetris (World)").assertIsDisplayed()
+        composeRule.onNodeWithText("TETRIS").assertDoesNotExist()
+    }
+
+    @Test
+    fun gridCellShowsDisplayNameInsteadOfHeaderTitle() {
+        composeRule.setContent {
+            PoingTheme {
+                GameGridCell(
+                    game = game(),
+                    coverBitmap = null,
+                    onPlay = {},
+                    onRemove = {},
+                    displayName = "Tetris (World)",
+                )
+            }
+        }
+        composeRule.onNodeWithText("Tetris (World)").assertIsDisplayed()
+        composeRule.onNodeWithText("TETRIS").assertDoesNotExist()
+    }
+
+    @Test
+    fun longPressOpensHoldMenuAndRenameCallsBack() {
+        var renamed = false
+        composeRule.setContent {
+            PoingTheme {
+                GameRow(
+                    game = game(),
+                    coverBitmap = null,
+                    onPlay = {},
+                    onRemove = {},
+                    onRename = { renamed = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Rename").assertDoesNotExist()
+        composeRule.onNodeWithTag("game-row")
+            .performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.onNodeWithText("Rename").assertIsDisplayed()
+        composeRule.onNodeWithText("Rename").performClick()
+        assertTrue(renamed)
+    }
+
+    @Test
+    fun longPressOnGridCellOpensHoldMenu() {
+        var renamed = false
+        composeRule.setContent {
+            PoingTheme {
+                GameGridCell(
+                    game = game(),
+                    coverBitmap = null,
+                    onPlay = {},
+                    onRemove = {},
+                    onRename = { renamed = true },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("game-grid-cell")
+            .performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.onNodeWithText("Rename").assertIsDisplayed()
+        composeRule.onNodeWithText("Rename").performClick()
+        assertTrue(renamed)
     }
 }

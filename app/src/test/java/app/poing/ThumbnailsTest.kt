@@ -351,4 +351,20 @@ class ThumbnailsTest {
                 .endsWith("/git/trees/2c2d40e5a278b71e327d5cdb728ee52bea6f40b0"),
         )
     }
+
+    // -- alpha.38: the index title for a matched file ----------
+
+    @Test
+    fun indexTitleForFileStripsThePngSuffix() {
+        assertEquals("Tetris (World)", Thumbnails.indexTitleForFile("Tetris (World).png"))
+        assertEquals("Pokemon", Thumbnails.indexTitleForFile("Pokemon.png"))
+    }
+
+    @Test
+    fun indexTitleForFileIsNullWhenBlankOrAbsent() {
+        assertNull(Thumbnails.indexTitleForFile(null))
+        assertNull(Thumbnails.indexTitleForFile(""))
+        assertNull(Thumbnails.indexTitleForFile("   "))
+        assertNull(Thumbnails.indexTitleForFile(".png"))
+    }
 }

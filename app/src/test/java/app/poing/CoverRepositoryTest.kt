@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1407,6 +1408,69 @@ class CoverRepositoryTest {
         assertTrue(r.awaitIdle())
         assertTrue(r.covers.value["gb1"] is CoverState.Ready)
         assertEquals(0, calls.get())
+        r.close()
+    }
+
+    // -- alpha.38: cover-art index titles --------------------------
+
+    @Test
+    fun matchedCoverPublishesItsIndexTitle() = runBlocking {
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            if (url.contains("git/trees")) treeHttpResult(url)
+            else HttpFetchResult.success(TINY_PNG)
+        }
+        val r = repo(httpGet)
+        val g = game("gb1", "TETRIS", "tetris.gb", GameSystem.GB)
+        r.setGames(listOf(g))
+        r.setGate(CoverArtGate.OPEN)
+        assertTrue(r.awaitIdle())
+        assertTrue(r.covers.value["gb1"] is CoverState.Ready)
+        assertEquals("Tetris (World)", r.coverTitles["gb1"])
+        r.close()
+    }
+
+    @Test
+    fun titlesComeFromTheDiskIndexAfterARestartWithNoNetwork() = runBlocking {
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            if (url.contains("git/trees")) treeHttpResult(url)
+            else HttpFetchResult.success(TINY_PNG)
+        }
+        val first = repo(httpGet)
+        val g = game("gb1", "TETRIS", "tetris.gb", GameSystem.GB)
+        first.setGames(listOf(g))
+        first.setGate(CoverArtGate.OPEN)
+        assertTrue(first.awaitIdle())
+        assertEquals("Tetris (World)", first.coverTitles["gb1"])
+        first.close()
+        // A new repository on the same root, with a network
+        // layer that must never be called: the disk index
+        // cache is the only source the titles may come from.
+        val calls = AtomicInteger(0)
+        val deadHttp: suspend (String, Int) -> HttpFetchResult = { _, _ ->
+            calls.incrementAndGet()
+            HttpFetchResult.httpFailure(500)
+        }
+        val second = repo(deadHttp)
+        second.setGames(listOf(g))
+        second.setGate(CoverArtGate.OPEN)
+        assertTrue(second.awaitIdle())
+        assertEquals("Tetris (World)", second.coverTitles["gb1"])
+        assertEquals(0, calls.get())
+        second.close()
+    }
+
+    @Test
+    fun noMatchPublishesNoTitle() = runBlocking {
+        val httpGet: suspend (String, Int) -> HttpFetchResult = { url, _ ->
+            if (url.contains("git/trees")) treeHttpResult(url)
+            else HttpFetchResult.httpFailure(404)
+        }
+        val r = repo(httpGet)
+        r.setGames(listOf(game("gb9", "A GAME THAT DOES NOT EXIST", "nope.gb", GameSystem.GB)))
+        r.setGate(CoverArtGate.OPEN)
+        assertTrue(r.awaitIdle())
+        assertEquals(CoverState.NoMatch("no art in index"), r.covers.value["gb9"])
+        assertNull(r.coverTitles["gb9"])
         r.close()
     }
 }

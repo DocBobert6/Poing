@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
@@ -378,6 +379,19 @@ class CoverRepository(
     val indexes: StateFlow<Map<GameSystem, IndexState>> get() = _indexes.asStateFlow()
     private val _indexes = MutableStateFlow<Map<GameSystem, IndexState>>(emptyMap())
 
+    /**
+     * Alpha.38 — the cover-art index title per game, game id ->
+     * title ("Tetris (World)"). Step (2) of the display-name
+     * priority: the title the matcher found for this game in
+     * the box-art index. Published at match time in
+     * [processGame] and re-derived from the disk-cached index
+     * in [setGames], so a restarted app shows the same name
+     * without any fetch. A custom cover does not change it —
+     * the title names the game, not the art on the tile.
+     */
+    val coverTitles: StateFlow<Map<String, String>> get() = _coverTitles.asStateFlow()
+    private val _coverTitles = MutableStateFlow<Map<String, String>>(emptyMap())
+
     /** The gate as last set by [setGate]; null until the screen first reads it. */
     val gate: StateFlow<CoverArtGate?> get() = _gate.asStateFlow()
     private val _gate = MutableStateFlow<CoverArtGate?>(null)
@@ -500,6 +514,9 @@ class CoverRepository(
         knownGames.clear()
         knownGames.putAll(byId)
         _covers.update { cur -> cur.filterKeys { it in byId } }
+        // Alpha.38 — titles follow the library, like covers:
+        // a game that left drops its title.
+        _coverTitles.update { cur -> cur.filterKeys { it in byId } }
         // Custom art (alpha.9): the published map follows
         // the library — a game that returns re-publishes its
         // cover from the in-memory map, a game that left
@@ -529,6 +546,11 @@ class CoverRepository(
                 }
             }
         }
+        // Alpha.38 — names from the disk-cached index, no
+        // fetch: a restored cover's game is named by its index
+        // title from the first setGames, not only after a new
+        // game triggers a pipeline.
+        publishTitlesFromDiskCache()
         if (_gate.value == CoverArtGate.OPEN) ensurePipelines()
     }
 
@@ -598,6 +620,12 @@ class CoverRepository(
         indexCache.remove(system)
         runCatching { indexFile(system).delete() }
         publishIndex(system, IndexState.NotLoaded)
+        // Alpha.38 — the old index's titles go with it: the
+        // next setGames re-derives them from the new index
+        // (or the pipeline re-matches them).
+        _coverTitles.update { cur ->
+            cur.filterKeys { knownGames[it]?.system != system }
+        }
         for ((id, state) in _covers.value) {
             if (knownGames[id]?.system == system &&
                 (state is CoverState.NoMatch || state is CoverState.Failed)
@@ -736,6 +764,69 @@ class CoverRepository(
 
     private fun publishIndex(system: GameSystem, state: IndexState) {
         _indexes.update { it + (system to state) }
+    }
+
+    /**
+     * Alpha.38 — publish (or drop, when null) one game's
+     * cover-art index title. The title is the matcher's
+     * result, independent of whether the art itself
+     * downloaded — a failed download still leaves the game
+     * named by its index title.
+     */
+    private fun publishTitle(id: String, title: String?) {
+        _coverTitles.update { cur ->
+            if (title != null) cur + (id to title) else cur - id
+        }
+    }
+
+    /**
+     * Alpha.38 — the disk-cached index for one system, if
+     * the cache file exists and parses non-empty. Disk only:
+     * no network, no budget. Factored out of
+     * [loadIndexUncached]'s cache branch so [setGames] can
+     * derive titles without starting a fetch.
+     */
+    private fun loadCachedIndex(system: GameSystem): List<Thumbnails.IndexedArt>? {
+        val file = indexFile(system)
+        if (!file.isFile) return null
+        val names = runCatching {
+            file.readLines().map { it.trim() }
+                .filter { it.endsWith(".png", ignoreCase = true) }
+        }.getOrNull()
+        if (names.isNullOrEmpty()) return null
+        return Thumbnails.normalizeIndex(names)
+    }
+
+    /**
+     * Alpha.38 — derive cover titles for the known games
+     * from the disk-cached indexes (memory first, then the
+     * cache file — never the network). This is what makes a
+     * restarted app show the index title for a cover that
+     * landed in an earlier session: the pipeline only runs
+     * for Missing games, so without this step a restored
+     * cover would keep its stem forever. Games that already
+     * hold a title are skipped — the match is deterministic
+     * on the same index, and re-scoring every row on every
+     * setGames would waste the work. A [refreshIndex] drops
+     * the system's titles, so the next setGames re-derives
+     * them from the new index.
+     */
+    private suspend fun publishTitlesFromDiskCache() {
+        val systems = knownGames.values.map { it.system }.toSet()
+        for (system in systems) {
+            val index = indexCache[system] ?: withContext(Dispatchers.IO) {
+                loadCachedIndex(system)?.also { indexCache[system] = it }
+            } ?: continue
+            for (game in knownGames.values.filter { it.system == system }) {
+                if (_coverTitles.value.containsKey(game.id)) continue
+                val fileName = Thumbnails.resolveArtFile(
+                    game.sourceName.substringBeforeLast('.', game.sourceName),
+                    game.title,
+                    index,
+                )
+                publishTitle(game.id, Thumbnails.indexTitleForFile(fileName))
+            }
+        }
     }
 
     private fun indexFile(system: GameSystem): File =
@@ -954,25 +1045,17 @@ class CoverRepository(
     }
 
     private suspend fun loadIndexUncached(system: GameSystem): IndexLoadResult {
-        val file = indexFile(system)
-        if (file.isFile) {
-            val names = runCatching {
-                file.readLines().map { it.trim() }
-                    .filter { it.endsWith(".png", ignoreCase = true) }
-            }.getOrNull()
-            if (!names.isNullOrEmpty()) {
-                val loaded = Thumbnails.normalizeIndex(names)
-                // Cooperative cancellation: the parse is
-                // CPU-bound with no suspension point, so a
-                // budget timeout could not land mid-parse
-                // without this — the yield lets it.
-                yield()
-                return IndexLoadResult.Loaded(loaded, fromCache = true)
-            }
-            // An empty or unreadable cache falls through to a
-            // fresh fetch — a non-empty-but-truncated list is
-            // accepted as before (its entries still match).
+        loadCachedIndex(system)?.let { loaded ->
+            // Cooperative cancellation: the parse is
+            // CPU-bound with no suspension point, so a
+            // budget timeout could not land mid-parse
+            // without this — the yield lets it.
+            yield()
+            return IndexLoadResult.Loaded(loaded, fromCache = true)
         }
+        // An empty or unreadable cache falls through to a
+        // fresh fetch — a non-empty-but-truncated list is
+        // accepted as before (its entries still match).
         // The two-step load (alpha.7): the whole-repo tree is
         // 7.19 MB for GBA and needs ~160 KB/s to finish in the
         // budget — Robert's speed to api.github.com is bounded
@@ -1026,6 +1109,10 @@ class CoverRepository(
     private suspend fun processGame(game: LibraryGame, index: List<Thumbnails.IndexedArt>) {
         val stem = game.sourceName.substringBeforeLast('.', game.sourceName)
         val fileName = Thumbnails.resolveArtFile(stem, game.title, index)
+        // Alpha.38 — the title is published at match time,
+        // whatever the download does next: the name is the
+        // matcher's result, not the download's.
+        publishTitle(game.id, Thumbnails.indexTitleForFile(fileName))
         if (fileName == null) {
             publish(game.id, CoverState.NoMatch("no art in index"))
             return

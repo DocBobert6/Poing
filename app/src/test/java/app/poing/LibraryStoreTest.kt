@@ -114,6 +114,85 @@ class LibraryStoreTest {
         assertEquals(1, store.list().size)
     }
 
+    // -- alpha.38: display names + Rename ------------------------
+
+    @Test
+    fun displayNamePrefersRenameThenCoverThenStemThenHeader() {
+        assertEquals("Mine", resolveDisplayName("Mine", "Cover", "stem", "HEADER"))
+        assertEquals("Cover", resolveDisplayName("", "Cover", "stem", "HEADER"))
+        assertEquals("Cover", resolveDisplayName("  ", "Cover", "stem", "HEADER"))
+        assertEquals("stem", resolveDisplayName("", null, "stem", "HEADER"))
+        assertEquals("stem", resolveDisplayName("", "  ", "stem", "HEADER"))
+        assertEquals("HEADER", resolveDisplayName("", null, "", "HEADER"))
+        assertEquals("HEADER", resolveDisplayName("", null, "  ", "HEADER"))
+    }
+
+    @Test
+    fun displayNameTrimsTheWinner() {
+        assertEquals("Mine", resolveDisplayName("  Mine  ", null, "stem", "HEADER"))
+        assertEquals("Cover", resolveDisplayName("", "  Cover  ", "stem", "HEADER"))
+    }
+
+    @Test
+    fun fileStemDropsTheExtension() {
+        assertEquals("Kirby", fileStem("Kirby.gba"))
+        assertEquals("tetris", fileStem("tetris.gb"))
+        assertEquals("noext", fileStem("noext"))
+        assertEquals("my.game", fileStem("my.game.gbc"))
+    }
+
+    @Test
+    fun renameRoundTripsThroughAFreshStore() {
+        val store = store()
+        val game = store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")!!
+        assertTrue(store.rename(game, "My Tetris"))
+        assertEquals("My Tetris", LibraryStore(temp.root).list().single().customName)
+    }
+
+    @Test
+    fun renameIsTrimmedAndEmptyClears() {
+        val store = store()
+        val game = store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")!!
+        store.rename(game, "  Padded  ")
+        assertEquals("Padded", LibraryStore(temp.root).list().single().customName)
+        store.rename(game, "   ")
+        assertEquals("", LibraryStore(temp.root).list().single().customName)
+    }
+
+    @Test
+    fun renameOfAnUnknownGameReturnsFalse() {
+        val store = store()
+        val game = store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")!!
+        assertFalse(store.rename(game.copy(id = "nope"), "X"))
+    }
+
+    @Test
+    fun reimportKeepsTheRename() {
+        val store = store()
+        val bytes = GameSystemTest.fakeGbHeader(0x00, "TETRIS")
+        val first = store.addRom(bytes, "tetris.gb")!!
+        store.rename(first, "My Tetris")
+        val second = store.addRom(bytes, "tetris-copy.gb")!!
+        assertEquals("My Tetris", second.customName)
+        assertEquals(1, store.list().size)
+    }
+
+    @Test
+    fun oldSevenFieldIndexLinesParseWithNoRename() {
+        val store = store()
+        store.addRom(GameSystemTest.fakeGbHeader(0x00, "TETRIS"), "tetris.gb")
+        // Strip the 8th field the current writer adds, so the
+        // file reads exactly like a pre-alpha.38 index.
+        val file = temp.root.resolve("library.txt")
+        file.writeText(
+            file.readLines().joinToString("\n") { it.substringBeforeLast('|') } + "\n",
+        )
+        val games = LibraryStore(temp.root).list()
+        assertEquals(1, games.size)
+        assertEquals("", games.single().customName)
+        assertEquals("TETRIS", games.single().title)
+    }
+
     private fun zipBytes(entries: Map<String, ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zos ->

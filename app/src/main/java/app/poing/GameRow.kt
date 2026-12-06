@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +17,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,7 +103,11 @@ private fun CoverTile(game: LibraryGame, bitmap: Bitmap?, size: Dp) {
  * One library row: cover tile (or the placeholder — the system
  * badge on a dark tile — while no art source is wired, see
  * CoverArt.kt), title, system badge + source file name, remove
- * button. Tap the row to play; Remove asks first.
+ * button. Tap the row to play; Remove asks first. Long-press
+ * opens the hold menu (Rename). The title shown is
+ * [displayName] — the resolved name, not the ROM header title
+ * — and defaults to the header title for callers that do not
+ * resolve it.
  */
 @Composable
 fun GameRow(
@@ -117,52 +127,78 @@ fun GameRow(
     onSaveManager: () -> Unit = {},
     // Alpha.9 — open the custom-cover dialog for this game.
     onCover: () -> Unit = {},
+    // Alpha.38 — the resolved display name (rename > cover
+    // title > stem > header title), resolved by the screen.
+    displayName: String = game.title,
+    // Alpha.38 — the hold menu's Rename action; the screen
+    // owns the rename dialog.
+    onRename: () -> Unit = {},
 ) {
-    Row(
-        modifier = Modifier
-            .testTag("game-row")
-            .fillMaxWidth()
-            .clickable(onClick = onPlay)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CoverTile(game, coverBitmap, 56.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(game.title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                game.system.label + " · " + game.sourceName,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (playtimeSeconds > 0) {
-                // A numeric readout with letters — DSEG14, like the
-                // save-state times (DSEG7 has no letters for "h"/"m").
-                Text(
-                    "Played ${formatPlaytime(playtimeSeconds)}",
-                    style = segmentTextStyle14(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (raProgress != null && raProgress.total > 0) {
-                Text(
-                    "Achievements ${raProgress.unlocked}/${raProgress.total}",
-                    style = segmentTextStyle14(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        TextButton(
-            onClick = onCover,
-            modifier = Modifier.testTag("game-cover"),
+    // Alpha.38 — the hold menu lives in the row (Atomic's
+    // shape): long-press opens it, Rename hands off to the
+    // screen's dialog. The menu holds only Rename: Cover /
+    // Saves / Remove stay as the inline links.
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .testTag("game-row")
+                .fillMaxWidth()
+                .combinedClickable(onClick = onPlay, onLongClick = { menuExpanded = true })
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Cover")
+            CoverTile(game, coverBitmap, 56.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(displayName, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    game.system.label + " · " + game.sourceName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (playtimeSeconds > 0) {
+                    // A numeric readout with letters — DSEG14, like the
+                    // save-state times (DSEG7 has no letters for "h"/"m").
+                    Text(
+                        "Played ${formatPlaytime(playtimeSeconds)}",
+                        style = segmentTextStyle14(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (raProgress != null && raProgress.total > 0) {
+                    Text(
+                        "Achievements ${raProgress.unlocked}/${raProgress.total}",
+                        style = segmentTextStyle14(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            TextButton(
+                onClick = onCover,
+                modifier = Modifier.testTag("game-cover"),
+            ) {
+                Text("Cover")
+            }
+            TextButton(onClick = onSaveManager) {
+                Text("Saves")
+            }
+            TextButton(onClick = onRemove) {
+                Text("Remove")
+            }
         }
-        TextButton(onClick = onSaveManager) {
-            Text("Saves")
-        }
-        TextButton(onClick = onRemove) {
-            Text("Remove")
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                onClick = {
+                    menuExpanded = false
+                    onRename()
+                },
+                modifier = Modifier.testTag("game-rename"),
+            )
         }
     }
 }
@@ -171,7 +207,9 @@ fun GameRow(
  * One library grid cell: the same cover tile (larger), title,
  * system badge + source file name, playtime, and the same Saves
  * and Remove actions as the row. Tap the cell to play; Remove
- * asks first, exactly as in the list.
+ * asks first, exactly as in the list. Long-press opens the
+ * hold menu (Rename), as in the row. The title shown is
+ * [displayName], resolved by the screen.
  */
 @Composable
 fun GameGridCell(
@@ -185,24 +223,31 @@ fun GameGridCell(
     onSaveManager: () -> Unit = {},
     // Alpha.9 — open the custom-cover dialog for this game.
     onCover: () -> Unit = {},
+    // Alpha.38 — the resolved display name, as in the row.
+    displayName: String = game.title,
+    // Alpha.38 — the hold menu's Rename action, as in the row.
+    onRename: () -> Unit = {},
 ) {
-    Column(
-        modifier = Modifier
-            .testTag("game-grid-cell")
-            .fillMaxWidth()
-            .clickable(onClick = onPlay)
-            .padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        CoverTile(game, coverBitmap, 120.dp)
-        Spacer(Modifier.size(8.dp))
-        Text(
-            game.title,
-            style = MaterialTheme.typography.titleMedium,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+    // Alpha.38 — the hold menu lives in the cell, as in the row.
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .testTag("game-grid-cell")
+                .fillMaxWidth()
+                .combinedClickable(onClick = onPlay, onLongClick = { menuExpanded = true })
+                .padding(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            CoverTile(game, coverBitmap, 120.dp)
+            Spacer(Modifier.size(8.dp))
+            Text(
+                displayName,
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         Text(
             game.system.label + " · " + game.sourceName,
             style = MaterialTheme.typography.bodySmall,
@@ -247,6 +292,20 @@ fun GameGridCell(
             )
             GridActionLink(text = "Saves", onClick = onSaveManager)
             GridActionLink(text = "Remove", onClick = onRemove)
+        }
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                onClick = {
+                    menuExpanded = false
+                    onRename()
+                },
+                modifier = Modifier.testTag("game-rename"),
+            )
         }
     }
 }

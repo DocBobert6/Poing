@@ -10,6 +10,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -269,5 +273,27 @@ class LibraryScreenTest {
         // first is pinned here — the list-view filter test
         // already pins both rows coming back.
         composeRule.onNodeWithText("TETRIS").assertIsDisplayed()
+    }
+
+    // -- alpha.38: Rename end to end -------------------------------
+
+    @Test
+    fun renameThroughHoldMenuRenamesTheRow() {
+        seedGame()
+        composeRule.waitForText("TETRIS")
+        // Long-press the row: the hold menu opens with Rename.
+        composeRule.onNodeWithTag("game-row")
+            .performSemanticsAction(SemanticsActions.OnLongClick)
+        composeRule.onNodeWithText("Rename").assertIsDisplayed()
+        composeRule.onNodeWithText("Rename").performClick()
+        // The dialog is pre-filled with the name the row shows
+        // now; replace it and save.
+        composeRule.onNodeWithTag("rename-field").assertIsDisplayed()
+        composeRule.onNodeWithTag("rename-field").performTextClearance()
+        composeRule.onNodeWithTag("rename-field").performTextInput("My Tetris")
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.waitForText("My Tetris")
+        composeRule.onNodeWithText("My Tetris").assertIsDisplayed()
+        composeRule.onNodeWithText("TETRIS").assertDoesNotExist()
     }
 }

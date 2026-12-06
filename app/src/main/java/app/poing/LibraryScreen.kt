@@ -27,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -102,6 +103,10 @@ fun LibraryScreen(
     // Alpha.9 — the user's own covers: a tile shows the
     // custom image when one exists, fetched art otherwise.
     val customCovers by repository.customCovers.collectAsState()
+    // Alpha.38 — the cover-art index titles: step (2) of the
+    // display-name priority. Collected like the covers, so a
+    // landed title re-names only its own row.
+    val coverTitles by repository.coverTitles.collectAsState()
     val fetching = indexes.values.any { it is IndexState.Loading } ||
         covers.values.any { it is CoverState.Loading }
     // The status bar auto-hides (alpha.9, part B): a few
@@ -143,6 +148,11 @@ fun LibraryScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var pendingRemove by remember { mutableStateOf<LibraryGame?>(null) }
     var pendingBiosImport by remember { mutableStateOf<BiosKind?>(null) }
+    // Alpha.38 — the rename dialog's target and its pre-filled
+    // text (the name the row shows now). The screen owns the
+    // dialog; the rows only hand it the game.
+    var renameGame by remember { mutableStateOf<LibraryGame?>(null) }
+    var renameText by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     // Playtimes, read once per refresh into state — the old rows
@@ -167,6 +177,18 @@ fun LibraryScreen(
         hubGames = hubStore.load().games.associateBy { it.id }
         biosInstalled = BiosKind.entries.associateWith { bios.isInstalled(it) }
     }
+
+    // Alpha.38 — the name a row shows, in Atomic's priority
+    // order (A5): rename > cover-art index title > filename
+    // stem > header title. Declared before the grid that uses
+    // it: a local fun must be declared before use.
+    fun displayNameFor(game: LibraryGame): String =
+        resolveDisplayName(
+            game.customName,
+            coverTitles[game.id],
+            fileStem(game.sourceName),
+            game.title,
+        )
 
     // A notice from the player (e.g. a load failure) is shown once.
     LaunchedEffect(notice) {
@@ -468,7 +490,12 @@ fun LibraryScreen(
                 )
             }
         } else {
+            // Alpha.38 — the list is ordered by the name the
+            // rows show, not the header title: a renamed game
+            // sorts under its new name, a covered game under
+            // its index title.
             val shown = filterGames(games, filter)
+                .sortedBy { displayNameFor(it).lowercase() }
             if (shown.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
@@ -497,6 +524,11 @@ fun LibraryScreen(
                         raProgress = hubGames[game.id],
                         onSaveManager = { onSaveManager(game) },
                         onCover = { coverDialogGame = game },
+                        displayName = displayNameFor(game),
+                        onRename = {
+                            renameText = displayNameFor(game)
+                            renameGame = game
+                        },
                     )
                 }
             } else {
@@ -511,6 +543,11 @@ fun LibraryScreen(
                         raProgress = hubGames[game.id],
                         onSaveManager = { onSaveManager(game) },
                         onCover = { coverDialogGame = game },
+                        displayName = displayNameFor(game),
+                        onRename = {
+                            renameText = displayNameFor(game)
+                            renameGame = game
+                        },
                     )
                 }
             }
@@ -636,6 +673,24 @@ fun LibraryScreen(
         )
     }
 
+    // Alpha.38 — the rename dialog (Atomic's shape):
+    // pre-filled with the name the row shows now; saving
+    // stores it in the library index (empty clears it) and
+    // re-lists, so the row shows the new name at once.
+    renameGame?.let { game ->
+        RenameGameDialog(
+            initialName = renameText,
+            onConfirm = { name ->
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { store.rename(game, name) }
+                    if (saved) refresh()
+                    renameGame = null
+                }
+            },
+            onDismiss = { renameGame = null },
+        )
+    }
+
     // The custom-cover dialog (alpha.9): set the game's cover
     // from the system photo picker, or remove the custom cover
     // and fall back to fetched art (or the placeholder when the
@@ -723,6 +778,51 @@ private fun ViewTab(label: String, selected: Boolean, onClick: () -> Unit) {
 /** The library filter, as a pure function so it is unit-testable. */
 fun filterGames(games: List<LibraryGame>, filter: GameSystem?): List<LibraryGame> =
     if (filter == null) games else games.filter { it.system == filter }
+
+/**
+ * Alpha.38 — the rename dialog. Saving stores the name in the
+ * library index (empty clears it); the screen re-lists on
+ * success. Mirrors Atomic's RenameGameDialog; the text says
+ * only what Poing does (the name shows in the library — Poing
+ * has no pause-menu header to name).
+ */
+@Composable
+private fun RenameGameDialog(
+    initialName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // Keyed on the pre-filled name: a new target re-fills the
+    // field instead of keeping the old game's text.
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename game") },
+        text = {
+            Column {
+                Text("The name shows in the library. Leave it empty to go back to the game's own name.")
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Name") },
+                    modifier = Modifier.testTag("rename-field"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
 
 /**
  * One shoulder tab (idea 5): the L/R shoulders as the system
