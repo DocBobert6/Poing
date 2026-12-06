@@ -327,4 +327,49 @@ class ControlLayoutTest {
             updated.control(ControlId.B),
         )
     }
+
+    // Alpha.41 — Racing mode's stick sizes (audit §6, ported
+    // from Atomic): the stick grows 144 -> 160 dp, and turning
+    // racing off restores 144 dp — but only when the stick is
+    // still at the racing size. A hand-resized stick is left
+    // alone.
+    @Test
+    fun `withRacingSize grows only the left slot to 160dp`() {
+        val racing = ControlLayout.DEFAULT.withRacingSize()
+        assertEquals(160, racing.control(ControlId.DPAD).sizeDp)
+        assertEquals(
+            ControlLayout.DEFAULT.control(ControlId.A),
+            racing.control(ControlId.A),
+        )
+        assertEquals(
+            ControlLayout.DEFAULT.control(ControlId.DPAD).cx,
+            racing.control(ControlId.DPAD).cx,
+            0f,
+        )
+        assertEquals(
+            ControlLayout.DEFAULT.control(ControlId.DPAD).cy,
+            racing.control(ControlId.DPAD).cy,
+            0f,
+        )
+    }
+
+    @Test
+    fun `withoutRacingSize restores 144dp from the racing size`() {
+        val racing = ControlLayout.DEFAULT.withRacingSize()
+        val off = racing.withoutRacingSize()
+        assertEquals(144, off.control(ControlId.DPAD).sizeDp)
+        assertEquals(ControlLayout.DEFAULT, off)
+    }
+
+    @Test
+    fun `withoutRacingSize leaves a hand resized stick alone`() {
+        val handResized = ControlLayout.DEFAULT
+            .withRacingSize()
+            .resized(ControlId.DPAD, 170, grouped = false)
+        val off = handResized.withoutRacingSize()
+        assertEquals(170, off.control(ControlId.DPAD).sizeDp)
+        // And a stick that was never at the racing size either.
+        val small = ControlLayout.DEFAULT.resized(ControlId.DPAD, 120, grouped = false)
+        assertEquals(120, small.withoutRacingSize().control(ControlId.DPAD).sizeDp)
+    }
 }

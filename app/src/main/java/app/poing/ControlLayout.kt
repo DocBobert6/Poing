@@ -156,6 +156,23 @@ data class ControlLayout(
     fun withOpacity(value: Int): ControlLayout =
         copy(opacity = value.coerceIn(MIN_OPACITY, MAX_OPACITY))
 
+    /**
+     * Alpha.41 — Racing mode's layout change (audit §6, ported
+     * from Atomic): the stick grows from its 144 dp factory
+     * size to 160 dp. Turning racing off restores 144 dp, but
+     * only when the stick is still at the racing size — a
+     * hand-resized stick is left alone.
+     */
+    fun withRacingSize(): ControlLayout =
+        withControl(control(ControlId.DPAD).copy(sizeDp = RACING_STICK_SIZE_DP))
+
+    fun withoutRacingSize(): ControlLayout =
+        if (control(ControlId.DPAD).sizeDp == RACING_STICK_SIZE_DP) {
+            withControl(control(ControlId.DPAD).copy(sizeDp = FACTORY_STICK_SIZE_DP))
+        } else {
+            this
+        }
+
     companion object {
         const val MIN_SIZE_DP = 36
         const val MAX_SIZE_DP = 220
@@ -219,6 +236,27 @@ data class ControlLayout(
         const val DEFAULT_OPACITY = 100
         const val MIN_OPACITY = 0
         const val MAX_OPACITY = 100
+
+        /**
+         * Alpha.41 — Racing mode's stick sizes (audit §6,
+         * ported from Atomic): 160 dp is a PROPOSAL, not a
+         * measured value — inside the 36–220 dp clamp, chosen
+         * so the stick has a wider neutral area to steer in.
+         * 144 dp is the factory stick size.
+         */
+        const val RACING_STICK_SIZE_DP = 160
+        const val FACTORY_STICK_SIZE_DP = 144
+
+        /**
+         * Alpha.41 — Racing mode's dead zone (audit §6, ported
+         * from Atomic): 30% is a PROPOSAL, not a measured
+         * value — inside the 0–50% range on the 5% step grid,
+         * and the dead-zone help text's own reasoning (a
+         * bigger zone means a wider neutral area in the
+         * middle of the stick, which is what steering in a
+         * racing game wants).
+         */
+        const val RACING_DEAD_ZONE_PCT = 30
 
         /**
          * The reference canvas the defaults are measured on:

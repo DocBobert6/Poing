@@ -310,6 +310,44 @@ fun LayoutEditor(
                 ) { settingsCollapsed = !settingsCollapsed }
             }
             if (!settingsCollapsed) {
+                // Alpha.41 — Racing mode (audit §6, ported from
+                // Atomic): one tap sets the stick, the 30% dead
+                // zone, and steering on; turning it off clears
+                // all three back to Global (and restores the
+                // stick size, when it is still the racing size).
+                // The 30% dead zone and 160 dp stick size are
+                // proposals, not measured values. Per-game only:
+                // the Settings default editor never passes the
+                // choice, so the row stays hidden there.
+                // Unlike Atomic's remembered flag, the state is
+                // derived from the three drafts on every
+                // recomposition, so hand-setting the three
+                // values to the racing set lights the row up
+                // too, and switching away from the stick in
+                // the left-control row turns it off again.
+                if (showLeftControlChoice) {
+                    val racingOn = leftControlDraft == LeftControl.STICK &&
+                        deadZoneDraftPct == ControlLayout.RACING_DEAD_ZONE_PCT &&
+                        steeringDraft == true
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorPillLabel("Racing mode", "editor-racing-label")
+                        EditorChoicePill("Off", !racingOn, "editor-racing-off") {
+                            leftControlDraft = null
+                            deadZoneDraftPct = null
+                            steeringDraft = null
+                            draft = draft.withoutRacingSize()
+                        }
+                        EditorChoicePill("On", racingOn, "editor-racing-on") {
+                            leftControlDraft = LeftControl.STICK
+                            deadZoneDraftPct = ControlLayout.RACING_DEAD_ZONE_PCT
+                            steeringDraft = true
+                            draft = draft.withRacingSize()
+                        }
+                    }
+                }
                 // Alpha.10 — the left-control choice for this game:
                 // the D-pad cross, the joystick, or Global (follow
                 // the Settings default). The preview below switches

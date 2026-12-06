@@ -546,6 +546,107 @@ class LayoutEditorTest {
         assertEquals(true, committedSteering)
     }
 
+    // Alpha.41 — Racing mode (audit §6, ported from Atomic):
+    // one tap in the layout editor sets the stick, the 30%
+    // dead zone, and steering on together (per-game), and
+    // grows the stick to 160dp; turning it off clears all
+    // three back to Global and restores 144dp — unless the
+    // stick was hand-resized meanwhile, in which case its
+    // size is left alone. The row is per-game only: the
+    // Settings default editor never passes the choice.
+    @Test
+    fun racingRowHiddenWithoutTheChoice() {
+        setContent()
+        composeRule.onAllNodesWithTag("editor-racing-label").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("editor-racing-off").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("editor-racing-on").assertCountEquals(0)
+    }
+
+    @Test
+    fun racingOnSetsAllThreeOverridesAndGrowsTheStick() {
+        setContent(
+            showLeftControlChoice = true,
+            showDeadZoneChoice = true,
+            showSteeringChoice = true,
+        )
+        composeRule.onNodeWithTag("editor-racing-on").performClick()
+        // The preview switches live: the stick renders in the
+        // slot, and the dead-zone and steering rows show the
+        // racing values.
+        composeRule.onNodeWithTag("stick").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("dpad").assertCountEquals(0)
+        composeRule.onNodeWithText("Dead zone 30%").assertIsDisplayed()
+        composeRule.onNodeWithText("Steering on").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor-done").performClick()
+        assertEquals(LeftControl.STICK, committedChoice)
+        assertEquals(30, committedDeadZone)
+        assertEquals(true, committedSteering)
+        assertNotNull(committed)
+        assertEquals(160, committed!!.control(ControlId.DPAD).sizeDp)
+    }
+
+    @Test
+    fun racingOffClearsAllThreeOverridesAndRestoresTheSize() {
+        setContent(
+            showLeftControlChoice = true,
+            showDeadZoneChoice = true,
+            showSteeringChoice = true,
+            leftControlOverride = LeftControl.STICK,
+            deadZoneOverridePct = 30,
+            steeringOverride = true,
+        )
+        // It opens on the stored racing set: the rows show
+        // the racing values.
+        composeRule.onNodeWithText("Dead zone 30%").assertIsDisplayed()
+        composeRule.onNodeWithText("Steering on").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor-racing-off").performClick()
+        // Turning it off switches the slot back to the
+        // D-pad, so the dead-zone and steering rows hide —
+        // the commit below is the check that all three
+        // drafts cleared.
+        composeRule.onAllNodesWithTag("editor-dead-zone-value").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("editor-steering-value").assertCountEquals(0)
+        composeRule.onNodeWithTag("editor-done").performClick()
+        assertEquals(null, committedChoice)
+        assertEquals(null, committedDeadZone)
+        assertEquals(null, committedSteering)
+        assertNotNull(committed)
+        assertEquals(144, committed!!.control(ControlId.DPAD).sizeDp)
+    }
+
+    @Test
+    fun racingOffLeavesAHandResizedStickAlone() {
+        setContent(showLeftControlChoice = true)
+        composeRule.onNodeWithTag("editor-racing-on").performClick()
+        // A drag selects the left slot (Mariner's model), so
+        // the size stepper appears; one step up from the
+        // racing size, and the stick is hand-resized now.
+        composeRule.onNodeWithTag("editor-dpad").performTouchInput {
+            val start = aDragStart(center, width)
+            swipe(start = start, end = start + Offset(200f, 0f), durationMillis = 300)
+        }
+        assertSizeValue("160dp")
+        composeRule.onNodeWithTag("editor-size-plus").performClick()
+        assertSizeValue("161dp")
+        composeRule.onNodeWithTag("editor-racing-off").performClick()
+        composeRule.onNodeWithTag("editor-done").performClick()
+        assertEquals(null, committedChoice)
+        assertEquals(null, committedDeadZone)
+        assertEquals(null, committedSteering)
+        assertNotNull(committed)
+        assertEquals(161, committed!!.control(ControlId.DPAD).sizeDp)
+    }
+
+    @Test
+    fun racingRowHidesWhenTheSettingsPanelCollapses() {
+        setContent(showLeftControlChoice = true)
+        composeRule.onNodeWithTag("editor-racing-label").assertIsDisplayed()
+        composeRule.onNodeWithTag("editor-settings-collapse").performClick()
+        composeRule.onAllNodesWithTag("editor-racing-label").assertCountEquals(0)
+        composeRule.onNodeWithTag("editor-settings-collapse").performClick()
+        composeRule.onNodeWithTag("editor-racing-label").assertIsDisplayed()
+    }
+
     // Alpha.19 — the settings panel collapses (Robert,
     // 2026-11-16 11:16: the panel covers the whole screen
     // while editing): a slim bar stays, the action row stays,
